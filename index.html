@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c8322b">
+  <title>IRL Pokédex</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23c8322b'/><circle cx='16' cy='16' r='9' fill='%2379d3ee' stroke='white' stroke-width='3'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="shell">
+    <div class="shell-inner">
+      <span class="lens" id="lens" aria-hidden="true"></span>
+      <h1>IRL Pokédex</h1>
+      <button id="open-setup" class="shell-btn" type="button" hidden>Settings</button>
+      <button id="refresh" class="shell-btn" type="button" hidden>Check for new</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="welcome" class="panel" hidden>
+      <div id="choices">
+        <h2>How do you want to play?</h2>
+        <button id="play-guest" class="choice" type="button"><strong>Continue as guest</strong><span>No sign-up. Species you mark are saved only in this browser.</span></button>
+        <button id="play-account" class="choice" type="button"><strong>Use an account</strong><span id="account-note">Sign in to keep your marks on all your devices.</span></button>
+      </div>
+      <form id="auth-form" hidden>
+        <h2>Sign in or create an account</h2>
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" minlength="6" required>
+        <div class="row">
+          <button type="submit" value="signIn">Sign in</button>
+          <button type="submit" value="signUp">Create account</button>
+          <button type="button" id="google" class="quiet">Continue with Google</button>
+        </div>
+        <p id="auth-status" class="hint" role="status"></p>
+        <div class="row">
+          <button type="button" id="forgot" class="quiet">Forgot password</button>
+          <button type="button" id="auth-back" class="quiet">Back</button>
+        </div>
+        <p class="hint">Your account stores your email, iNaturalist username and marked species. You can delete it at any time in Settings.</p>
+      </form>
+    </section>
+
+    <section id="setup" class="panel" hidden>
+      <h2>Set up your Pokédex</h2>
+      <form id="user-form">
+        <label for="username">iNaturalist username</label>
+        <div class="row">
+          <input id="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button type="submit">Use this username</button>
+        </div>
+        <p id="user-status" class="hint" role="status">Sign into Seek with this iNaturalist account and post your sightings so they appear here.</p>
+      </form>
+      <form id="place-form">
+        <label for="place">Region (optional)</label>
+        <div class="row">
+          <input id="place" autocomplete="off" placeholder="City, county, park, state…" required>
+          <button type="submit">Search</button>
+          <button type="button" id="near-me" class="quiet">Use my location</button>
+          <button type="button" id="anywhere" class="quiet">Whole world</button>
+        </div>
+        <p id="place-status" class="hint" role="status">Pick a region to list only species recorded there. Leave it on the whole world to list everything.</p>
+        <div id="place-results" class="results"></div>
+      </form>
+      <div id="account-box">
+        <h3>Account</h3>
+        <p id="account-status" class="hint" role="status"></p>
+        <div class="row">
+          <button type="button" id="go-sign-in" class="quiet">Sign in or create an account</button>
+          <button type="button" id="sign-out" class="quiet">Sign out</button>
+          <button type="button" id="delete-account" class="quiet">Delete account</button>
+        </div>
+        <div id="delete-confirm" hidden>
+          <p>This permanently deletes your account and every mark saved in it. Your iNaturalist sightings aren't affected.</p>
+          <div class="row">
+            <button type="button" id="delete-yes">Delete my account</button>
+            <button type="button" id="delete-no" class="quiet">Keep it</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="dex" hidden>
+      <div class="summary">
+        <div>
+          <p class="score"><strong id="confirmed-count">…</strong> confirmed</p>
+          <p class="hint"><span id="unconfirmed-count">…</span> found, not confirmed</p>
+        </div>
+        <div class="right">
+          <p id="dex-total" class="hint"></p>
+          <p id="trainer-name" class="hint"></p>
+        </div>
+      </div>
+      <p id="finds-status" class="hint" role="status"></p>
+      <p id="save-status" class="hint" role="status"></p>
+      <div id="import" class="notice" hidden>
+        <p id="import-text"></p>
+        <div class="row">
+          <button type="button" id="import-yes">Add to my account</button>
+          <button type="button" id="import-no" class="quiet">No thanks</button>
+        </div>
+      </div>
+
+      <form id="search-form" class="row" role="search">
+        <input id="search" type="search" aria-label="Search species" placeholder="Search any species by name or number">
+        <button type="submit">Search</button>
+      </form>
+      <div class="controls">
+        <div class="tabs" id="tabs">
+          <button type="button" data-view="all">All</button>
+          <button type="button" data-view="confirmed">Confirmed</button>
+          <button type="button" data-view="unconfirmed">Not confirmed</button>
+          <button type="button" data-view="missing">Missing</button>
+        </div>
+        <div class="filters">
+          <label>Type <select id="type"></select></label>
+          <label>Sort <select id="sort">
+            <option value="seen">Most seen</option>
+            <option value="number">Number</option>
+          </select></label>
+          <label class="cheat"><input type="checkbox" id="cheat"> Cheat mode</label>
+        </div>
+      </div>
+
+      <p id="status" class="status" role="status"></p>
+      <div id="grid" class="grid"></div>
+      <button id="more" class="more" type="button" hidden>Show more</button>
+    </section>
+  </main>
+
+  <footer>Data and photos from <a href="https://www.inaturalist.org" target="_blank" rel="noopener">iNaturalist</a> and its community. Unofficial fan project.</footer>
+
+  <dialog id="entry" aria-labelledby="entry-name"></dialog>
+  <script src="firebase-config.js"></script>
+  <script src="account.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Everything not matched below is denied.
+    match /users/{uid} {
+      function isOwner() { return request.auth != null && request.auth.uid == uid; }
+      function validProfile(d) {
+        return d.keys().hasOnly(['inat']) && d.inat.keys().hasOnly(['login', 'id'])
+          && d.inat.login is string && d.inat.login.size() <= 100 && d.inat.id is int;
+      }
+      allow read, delete: if isOwner();
+      allow create, update: if isOwner() && validProfile(request.resource.data);
+
+      match /marks/{speciesId} {
+        function validMark(d) {
+          return d.keys().hasOnly(['kind', 'date', 'species']) && d.kind in ['found', 'cheat']
+            && d.date is string && d.date.size() <= 10
+            && d.species.keys().hasOnly(['id', 'sci', 'name', 'type', 'seen', 'extinct', 'photo', 'swap'])
+            && d.species.id is int && string(d.species.id) == speciesId
+            && d.species.name is string && d.species.name.size() <= 300;
+        }
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner() && validMark(request.resource.data);
+      }
+    }
+  }
+}

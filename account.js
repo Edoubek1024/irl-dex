@@ -1,0 +1,107 @@
+'use strict';
+
+// Everything that talks to Firebase. The SDK is only downloaded when someone uses an account.
+const cloud = (() => {
+  const SDK = 'https://www.gstatic.com/firebasejs/13.4.0/firebase-';
+  const config = window.FIREBASE_CONFIG;
+  let ready = null, A, F, auth, db, stopMarks = null;
+
+  const MESSAGES = {
+    'auth/invalid-credential': 'That email and password don’t match an account.',
+    'auth/wrong-password': 'That email and password don’t match an account.',
+    'auth/user-not-found': 'That email and password don’t match an account.',
+    'auth/email-already-in-use': 'There’s already an account with that email. Try signing in.',
+    'auth/invalid-email': 'That email address doesn’t look right.',
+    'auth/missing-email': 'Enter your email address first.',
+    'auth/missing-password': 'Enter a password.',
+    'auth/weak-password': 'Use a longer password, at least 6 characters.',
+    'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.',
+    'auth/network-request-failed': 'Couldn’t reach the account service. Check your connection.',
+    'auth/popup-blocked': 'Your browser blocked the Google window. Allow pop-ups and try again.',
+    'auth/popup-closed-by-user': 'Google sign-in was closed before it finished.',
+    'auth/cancelled-popup-request': 'Google sign-in was closed before it finished.',
+    'auth/operation-not-allowed': 'This way of signing in isn’t turned on in Firebase yet.',
+    'auth/unauthorized-domain': 'This web address isn’t on the Firebase project’s authorized domains list.',
+    'auth/requires-recent-login': 'For safety, sign out and back in, then delete your account straight away.',
+    'permission-denied': 'The database refused that. Check that the Firestore rules are published.',
+    'unavailable': 'Couldn’t reach your account’s data. Check your connection.',
+  };
+  const explain = e => new Error(MESSAGES[e.code] || `Something went wrong with your account (${e.code || e.message}).`);
+  const guard = fn => async (...args) => { try { return await fn(...args); } catch (e) { throw explain(e); } };
+
+  // Loads Firebase and returns whoever is still signed in, or null.
+  function init() {
+    ready ??= (async () => {
+      let app;
+      try { [app, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(m => import(`${SDK}${m}.js`))); }
+      catch { throw new Error('Couldn’t load the account service. Check your connection and reload the page.'); }
+      const { emulators, ...options } = config; // emulators is only set when testing
+      const instance = app.initializeApp(options);
+      auth = A.getAuth(instance);
+      db = F.getFirestore(instance);
+      if (emulators) {
+        A.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+        F.connectFirestoreEmulator(db, '127.0.0.1', 8080);
+      }
+      await auth.authStateReady();
+    })();
+    return ready.then(() => auth.currentUser, e => { ready = null; throw e; });
+  }
+
+  const profileRef = () => F.doc(db, 'users', auth.currentUser.uid);
+  const marksRef = () => F.collection(db, 'users', auth.currentUser.uid, 'marks');
+  const clean = mark => JSON.parse(JSON.stringify(mark)); // Firestore rejects undefined
+
+  // Loads the profile and marks, then keeps calling onMarks as they change on any device.
+  async function open(onMarks, onError) {
+    close();
+    const profile = await F.getDocFromServer(profileRef());
+    const marks = await new Promise((resolve, reject) => {
+      let first = true;
+      stopMarks = F.onSnapshot(marksRef(), { includeMetadataChanges: true }, snap => {
+        if (first && snap.metadata.fromCache) return; // wait for the server's copy
+        const all = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
+        if (first) { first = false; resolve(all); } else onMarks(all, snap.metadata.hasPendingWrites);
+      }, e => { if (first) reject(e); else onError(explain(e)); });
+    });
+    return { inat: profile.data()?.inat || null, marks };
+  }
+
+  function close() { stopMarks?.(); stopMarks = null; }
+
+  async function inBatches(items, add) {
+    for (let i = 0; i < items.length; i += 400) { // Firestore allows 500 writes per batch
+      const batch = F.writeBatch(db);
+      for (const item of items.slice(i, i + 400)) add(batch, item);
+      await batch.commit();
+    }
+  }
+
+  return {
+    configured: !!config,
+    init, open: guard(open), close,
+    signIn: guard(async (email, password) => (await A.signInWithEmailAndPassword(auth, email, password)).user),
+    signUp: guard(async (email, password) => (await A.createUserWithEmailAndPassword(auth, email, password)).user),
+    google: guard(async () => (await A.signInWithPopup(auth, new A.GoogleAuthProvider())).user),
+    resetPassword: guard(email => A.sendPasswordResetEmail(auth, email)),
+    signOut: guard(() => { close(); return A.signOut(auth); }),
+    // Also catches being signed out in another tab.
+    onSignedOut(callback) { A.onAuthStateChanged(auth, user => { if (!user) callback(); }); },
+    saveInat: guard(inat => F.setDoc(profileRef(), { inat })),
+    saveMark: guard((id, mark) => {
+      const ref = F.doc(marksRef(), String(id));
+      return mark ? F.setDoc(ref, clean(mark)) : F.deleteDoc(ref);
+    }),
+    addMarks: guard(marks => inBatches(Object.entries(marks), (batch, [id, mark]) => batch.set(F.doc(marksRef(), id), clean(mark)))),
+    deleteAccount: guard(async () => {
+      // Firebase refuses to delete a stale sign-in, so check before removing any data.
+      const age = Date.now() - new Date(auth.currentUser.metadata.lastSignInTime);
+      if (age > 4 * 60 * 1000) throw { code: 'auth/requires-recent-login' };
+      close();
+      const { docs } = await F.getDocsFromServer(marksRef());
+      await inBatches(docs, (batch, d) => batch.delete(d.ref));
+      await F.deleteDoc(profileRef());
+      await A.deleteUser(auth.currentUser);
+    }),
+  };
+})();
