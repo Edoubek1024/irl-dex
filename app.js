@@ -28,6 +28,7 @@ const state = {
   known: new Set(),   // ids posted as of the last visit, used until finds has loaded
   mine: new Map(),    // the user's own photos: id -> photo
   noPhoto: new Set(), // posted without a photo
+  research: new Set(), // ids iNaturalist has confirmed (Research Grade)
   myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
   view: 'confirmed', type: '', sort: 'seen', q: '',
@@ -134,12 +135,13 @@ const ownPhoto = photo => ({ url: photo.url.replace('/square.', '/medium.'), cre
 const regionParams = r => r.placeId ? { place_id: r.placeId } : { lat: r.lat, lng: r.lng, radius: r.radius };
 
 // ---------- status ----------
-// Anything posted to iNaturalist is confirmed, and so is anything cheated in Settings.
-// Unconfirmed means marked as found here without being on iNaturalist.
+// Confirmed means Research Grade on iNaturalist, or cheated in Settings.
+// Unconfirmed is every other find: posted but not Research Grade, or only marked here.
 const isPosted = id => state.findsLoaded ? state.finds.has(id) : state.known.has(id);
+const isCheated = id => state.marks[id]?.kind === 'cheat' && !state.research.has(+id);
 function statusOf(id) {
-  if (isPosted(id) || state.marks[id]?.kind === 'cheat') return 'confirmed';
-  return state.marks[id] ? 'unconfirmed' : 'missing';
+  if (state.research.has(+id) || isCheated(id)) return 'confirmed';
+  return isPosted(id) || state.marks[id] ? 'unconfirmed' : 'missing';
 }
 
 function foundSpecies(status) {
@@ -196,13 +198,27 @@ async function allFinds(run, progress) {
   return species;
 }
 
+// Only the ids, since the species themselves come from allFinds.
+async function allResearch(run) {
+  const ids = new Set();
+  for (let page = 1, pages = 1; page <= pages && run === userRun; page++) {
+    const { results, total_results } = await api('/v2/observations/species_counts', {
+      user_login: state.user.login, hrank: 'species', quality_grade: 'research', per_page: 500, page, fields: '(taxon:(id:!t))' });
+    for (const r of results) ids.add(r.taxon.id);
+    pages = Math.ceil(total_results / 500);
+  }
+  return ids;
+}
+
 async function loadFinds() {
   const run = ++userRun;
   const { login } = state.user;
   state.finds = new Map(); state.fresh = new Set();
   state.findsLoaded = false;
   const before = store.get('posted:' + login);
-  state.known = new Set(before);
+  const confirmedBefore = store.get('research:' + login);
+  state.known = new Set(confirmedBefore && before); // older versions didn't save which were confirmed
+  state.research = new Set(confirmedBefore);
   state.mine = new Map(store.get('mine:' + login));
   state.noPhoto = new Set();
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
@@ -217,17 +233,20 @@ async function loadFinds() {
     if (run === userRun) say('finds-status', `Loading your finds… ${loaded.toLocaleString()} of ${expected.toLocaleString()}`);
   };
   try {
-    const posted = await allFinds(run, progress);
+    const [posted, research] = await Promise.all([allFinds(run, progress), allResearch(run)]);
     if (run !== userRun) return;
     for (const species of posted) state.finds.set(species.id, species);
-    if (before) state.fresh = new Set([...state.finds.keys()].filter(id => !state.known.has(id)));
+    state.research = research;
+    const seen = new Set(before);
+    if (before) state.fresh = new Set([...state.finds.keys()].filter(id => !seen.has(id)));
     store.set('posted:' + login, [...state.finds.keys()]);
+    store.set('research:' + login, [...research]);
     say('finds-status', state.fresh.size ? `${state.fresh.size.toLocaleString()} new since your last visit!` : '');
     state.findsLoaded = true;
     drawScore();
   } catch (e) {
     if (run !== userRun) return;
-    if (!state.known.size) $('confirmed-count').textContent = $('unconfirmed-count').textContent = '–';
+    if (!state.known.size) $('found-count').textContent = $('confirmed-count').textContent = '–';
     say('finds-status', "Your iNaturalist finds didn't load. " + e.message, true);
   } finally {
     if (run === userRun) { $('lens').classList.remove('busy'); $('refresh').disabled = false; }
@@ -236,11 +255,9 @@ async function loadFinds() {
 
 function drawScore() {
   const ready = state.findsLoaded || state.known.size; // last visit's numbers show while the new ones load
-  const marked = Object.keys(state.marks).map(Number).filter(id => !isPosted(id));
-  const cheated = marked.filter(id => state.marks[id].kind === 'cheat').length;
-  const posted = state.findsLoaded ? state.finds.size : state.known.size;
-  $('confirmed-count').textContent = ready ? (posted + cheated).toLocaleString() : '…';
-  $('unconfirmed-count').textContent = ready ? (marked.length - cheated).toLocaleString() : '…';
+  const found = [...new Set([...(state.findsLoaded ? state.finds.keys() : state.known), ...Object.keys(state.marks).map(Number)])];
+  $('found-count').textContent = ready ? found.length.toLocaleString() : '…';
+  $('confirmed-count').textContent = ready ? found.filter(id => statusOf(id) === 'confirmed').length.toLocaleString() : '…';
 }
 
 async function loadTotal() {
@@ -402,7 +419,7 @@ function newList() {
   // The opening list barely changes, so show last visit's copy until the new one arrives.
   const saved = store.get('opening');
   const { view, type, sort, q, region } = state;
-  state.list.opening = view === 'confirmed' && sort === 'seen' && !type && !q && JSON.stringify([state.uid, state.user.login, region]);
+  state.list.opening = view === 'confirmed' && sort === 'seen' && !type && !q && JSON.stringify(['research', state.uid, state.user.login, region]);
   $('grid').replaceChildren(...(saved?.key && saved.key === state.list.opening ? saved.rows : []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
@@ -457,8 +474,8 @@ function describeList() {
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
-      : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : 'Nothing confirmed yet. Post a sighting from Seek, or open All to browse every species.')
-      : list.view === 'unconfirmed' ? 'Nothing here. Species you mark as found without posting them to iNaturalist show up here.'
+      : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : 'Nothing confirmed yet. A find is confirmed when its iNaturalist post reaches Research Grade. Until then it’s under Not confirmed.')
+      : list.view === 'unconfirmed' ? 'Nothing here. Finds that aren’t Research Grade on iNaturalist show up here.'
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
       : 'No species here.');
   }
@@ -580,7 +597,7 @@ function openEntry(species) {
     const status = statusOf(species.id);
     const onSite = isPosted(species.id);
     const marked = state.marks[species.id];
-    const cheated = status === 'confirmed' && !onSite;
+    const cheated = isCheated(species.id);
     const mine = sightings?.results[0];
     const own = state.myPhotos && onSite && (state.mine.get(species.id) || (mine?.photos?.[0] && ownPhoto(mine.photos[0])));
     const photo = own || species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
@@ -600,7 +617,7 @@ function openEntry(species) {
     const actions = [];
     if (!revealed) actions.push(button('Reveal photo', 'visibility', () => { revealed = true; draw(); }));
     if (status === 'missing') actions.push(button('Mark as found (not confirmed)', 'add_a_photo', mark('found'), 'yellow'));
-    if (marked && !onSite) actions.push(button('Remove my mark', 'undo', mark(null)));
+    if (marked && (!onSite || cheated)) actions.push(button('Remove my mark', 'undo', mark(null)));
 
     const statusChip = status === 'missing' ? ['help', 'Not found yet']
       : cheated ? ['terminal', 'Confirmed by cheat'] : status === 'confirmed' ? ['check_circle', 'Confirmed']
@@ -803,7 +820,7 @@ function clearCheat() {
 
 function cheatRow(species) {
   const status = statusOf(species.id);
-  const cheated = status === 'confirmed' && !state.finds.has(species.id);
+  const cheated = isCheated(species.id);
   const set = kind => () => {
     const kindBefore = state.marks[species.id]?.kind;
     if (kind === 'cheat' && kindBefore) beforeCheat.set(species.id, kindBefore);
@@ -837,7 +854,7 @@ $('cheat-form').onsubmit = async e => {
   say('cheat-status', 'Searching…');
   try {
     await state.findsReady; // so the buttons match what's already confirmed
-    const { results, total_results } = await api('/taxa', { q, rank: 'species', is_active: true, per_page: 20 });
+    const { results, total_results } = await api('/taxa', { q, rank: 'species,hybrid', is_active: true, per_page: 20 }); // finds can include hybrids
     if (run !== cheatRun) return;
     cheatRows = results.map(slim);
     say('cheat-status', !results.length ? `No species match “${q}”.`
@@ -852,7 +869,7 @@ $('cheat-form').onsubmit = async e => {
 function showWelcome(signingIn = false) {
   session++; userRun++; listRun++;
   cloud.close();
-  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
+  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), research: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
   $('grid').replaceChildren();
   $('lens').classList.remove('busy');

@@ -118,9 +118,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 
 /* ---------- dex ---------- */
 .score { padding: 8px; background: var(--mid); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 16px; }
-.score strong { display: block; font: 700 28px/32px var(--pixel); letter-spacing: -.5px; }
+.score strong { display: block; color: var(--glow); font: 700 28px/32px var(--pixel); letter-spacing: -.5px; }
 .score.good strong { color: var(--good); }
-.score.warn strong { color: var(--warn); }
 .summary b { color: var(--glow); }
 .summary .split > :last-child { overflow-wrap: anywhere; text-align: right; }
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--void); border: 1px solid var(--line); border-radius: 8px; }

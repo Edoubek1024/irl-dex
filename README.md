@@ -8,8 +8,8 @@ A field guide to every species on iNaturalist. Seek is the scanner; this app sho
 
 ## Statuses
 
-- **Confirmed:** posted to iNaturalist by the linked username, or confirmed with cheat mode.
-- **Not confirmed:** marked as found in this app but not posted to iNaturalist.
+- **Confirmed:** at least one of your iNaturalist posts of it is Research Grade, or you confirmed it with cheat mode.
+- **Not confirmed:** every other find: posted but not Research Grade, or only marked as found in this app.
 - **Missing:** everything else.
 
 **Cheat mode** is in Settings. Look up a creature there to mark it as found and confirmed without posting it.
