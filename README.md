@@ -3,8 +3,8 @@
 A field guide to every species on iNaturalist. Seek is the scanner; this app shows what you've found.
 
 1. Open https://edoubek1024.github.io/irl-dex/, or open `index.html` from this folder. There is nothing to install.
-2. Continue as a guest or use an account, then enter an iNaturalist username. Use **Region** above the list to see only species recorded in a place, most common first.
-3. In Seek, sign in with that iNaturalist account and post your sightings. Then press **Check for new**.
+2. Continue as a guest or use an account, then enter an iNaturalist username or choose **Continue without iNaturalist**. You can link or unlink one later in Settings. Use **Region** above the list to see only species recorded in a place, most common first.
+3. If you linked iNaturalist: in Seek, sign in with that iNaturalist account and post your sightings. Then press **Check for new**.
 
 ## Statuses
 

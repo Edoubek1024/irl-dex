@@ -47,16 +47,17 @@
             <button type="submit" class="btn blue" value="signIn">Sign in</button>
             <button type="submit" class="btn" value="signUp">Create account</button>
             <button type="button" id="google" class="btn">Continue with Google</button>
-            <p class="hint">Your account stores your email, iNaturalist username and marked species. You can delete it at any time in Settings.</p>
+            <p class="hint">Your account stores your email, your iNaturalist username if you add one, and your marked species. You can delete it at any time in Settings.</p>
           </form>
         </section>
 
         <section id="setup" hidden>
           <form id="user-form" class="panel">
-            <h2 class="panel-title"><label for="username">iNaturalist username</label><span class="icon" aria-hidden="true">person_search</span></h2>
-            <p id="user-status" class="hint" role="status">Sign into Seek with this iNaturalist account and post your sightings so they appear here.</p>
+            <h2 class="panel-title"><label for="username">iNaturalist username (optional)</label><span class="icon" aria-hidden="true">person_search</span></h2>
+            <p id="user-status" class="hint" role="status"></p>
             <input id="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
             <button type="submit" class="btn blue">Use this username</button>
+            <button type="button" id="no-inat" class="btn"></button>
           </form>
           <div id="photo-box" class="panel">
             <h2 class="panel-title">Photos<span class="icon" aria-hidden="true">add_a_photo</span></h2>
@@ -91,7 +92,7 @@
           <div class="panel summary">
             <div class="pair">
               <p class="score"><strong id="found-count">…</strong> found</p>
-              <p class="score good"><strong id="confirmed-count">…</strong> confirmed on iNaturalist</p>
+              <p class="score good"><strong id="confirmed-count">…</strong> <span id="confirmed-label"></span></p>
             </div>
             <div class="split hint"><span>of <b id="dex-total" class="tag">…</b> species</span><span id="trainer-name" class="tag"></span></div>
             <p id="finds-status" class="hint" role="status"></p>

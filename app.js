@@ -222,7 +222,13 @@ async function loadFinds() {
   state.mine = new Map(store.get('mine:' + login));
   state.noPhoto = new Set();
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
-  $('trainer-name').textContent = login;
+  $('trainer-name').textContent = login || (state.mode === 'guest' ? 'Guest' : '');
+  if (!login) { // playing without iNaturalist, so there's nothing to fetch
+    state.findsLoaded = true;
+    $('lens').classList.remove('busy');
+    say('finds-status', '');
+    return drawScore();
+  }
   drawScore();
   say('finds-status', 'Loading your finds…');
   $('lens').classList.add('busy');
@@ -382,7 +388,7 @@ function makeSource() {
   };
 
   if (region) return async () => {
-    const data = await inRegion({ ...taxonFilter, page: page + 1, ...(view === 'missing' && { unobserved_by_user_id: user.id }) });
+    const data = await inRegion({ ...taxonFilter, page: page + 1, ...(view === 'missing' && user.id && { unobserved_by_user_id: user.id }) });
     page++;
     return { species: data.results.map(r => ({ ...slim(r.taxon), local: r.count })), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results };
   };
@@ -467,15 +473,15 @@ async function loadMore() {
 }
 
 function describeList() {
-  const { list, region } = state;
+  const { list, region } = state, linked = state.user.login;
   const shown = $('grid').childElementCount;
   const where = !region ? '' : ` recorded in: ${region.name}`;
   if (list.tooMany) return say('status', `Too many species to sort here. ${list.q ? 'Type more of the name' : 'Pick a type or a smaller region'}${list.q && region ? '' : ', or sort by most common'}.`);
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
-      : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : 'Nothing confirmed yet. A find is confirmed when its iNaturalist post reaches Research Grade. Until then it’s under Not confirmed.')
-      : list.view === 'unconfirmed' ? 'Nothing here. Finds that aren’t Research Grade on iNaturalist show up here.'
+      : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : !linked ? 'Nothing confirmed yet. To confirm finds, link iNaturalist in Settings. Finds you mark yourself are under Not confirmed.' : 'Nothing confirmed yet. A find is confirmed when its iNaturalist post reaches Research Grade. Until then it’s under Not confirmed.')
+      : list.view === 'unconfirmed' ? !linked ? 'Nothing here. Open All or search for a species, then mark it as found.' : 'Nothing here. Finds that aren’t Research Grade on iNaturalist show up here.'
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
       : 'No species here.');
   }
@@ -692,7 +698,26 @@ async function findUser(login) {
 }
 
 async function saveUser(user) {
-  if (state.mode === 'account') await cloud.saveInat(user); else store.set('user', user);
+  if (state.mode === 'account') return cloud.saveInat(user);
+  // Guest marks are kept per username, so bring them along when linking or unlinking iNaturalist.
+  const from = state.user?.login, to = user.login;
+  if (state.user && from !== to && (!from || !to)) {
+    const marks = { ...store.get('marks:' + from), ...store.get('marks:' + to) };
+    if (!store.set('marks:' + to, marks)) throw new Error("Couldn't save. This browser's storage is full or turned off.");
+    store.set('marks:' + from, null);
+  }
+  store.set('user', user);
+}
+
+const NO_INAT = { login: '', id: 0 }; // chose to play without iNaturalist; a null user hasn't chosen yet
+
+function drawLink() {
+  const { user } = state;
+  say('user-status', user?.login ? `Using ${user.login}.`
+    : 'Link the iNaturalist account you use in Seek and your sightings show up here. Without one, you mark finds yourself.');
+  $('no-inat').hidden = !!user && !user.login;
+  $('no-inat').textContent = user ? 'Unlink iNaturalist' : 'Continue without iNaturalist';
+  $('confirmed-label').textContent = user?.login ? 'confirmed on iNaturalist' : 'confirmed';
 }
 
 // Switches what the left-hand screen shows. The device stays closed ("solo") until there's a dex to show.
@@ -705,9 +730,11 @@ function show(screen) {
   $('choices').hidden = screen !== 'welcome';
   $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
   $('setup').hidden = screen !== 'setup';
-  $('cheat-form').hidden = $('photo-box').hidden = !playing;
+  $('cheat-form').hidden = !playing;
+  $('photo-box').hidden = !playing || !state.user.login;
   $('close-setup').hidden = screen !== 'setup' || !playing;
-  $('dex').hidden = $('open-setup').hidden = $('refresh').hidden = screen !== 'dex';
+  $('dex').hidden = $('open-setup').hidden = screen !== 'dex';
+  $('refresh').hidden = screen !== 'dex' || !state.user.login;
   $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup' }[screen] || 'IRL Dex';
   document.body.classList.toggle('solo', !playing);
   if (!playing && $('entry').open) $('entry').close();
@@ -716,6 +743,7 @@ function show(screen) {
 
 async function start() {
   drawAccount();
+  drawLink();
   offerImport();
   drawRegion();
   toggleRegion(false);
@@ -724,7 +752,7 @@ async function start() {
   show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
   loadTotal();
-  if (!state.user.id) { // saved by an earlier version
+  if (state.user.login && !state.user.id) { // saved by an earlier version
     try { state.user = await findUser(state.user.login); await saveUser(state.user); }
     catch (e) { return say('finds-status', e.message, true); }
   }
@@ -735,23 +763,33 @@ async function start() {
   if (run === userRun && state.list.rows.length) { redrawAll(); describeList(); loadMyPhotos(state.list.rows); }
 }
 
+let linkRun = 0;
 $('user-form').onsubmit = async e => {
   e.preventDefault();
   const login = $('username').value.trim().replace(/^@/, '');
   if (!login) return;
-  const run = session;
+  const run = ++linkRun;
   say('user-status', 'Looking up account…');
   try {
     const user = await findUser(login);
-    if (run !== session) return;
+    if (run !== linkRun) return;
     await saveUser(user);
-    if (run !== session) return;
+    if (run !== linkRun) return;
     state.user = user;
-    say('user-status', `Using ${state.user.login}.`);
     start();
   } catch (err) {
-    if (run === session) say('user-status', [404, 422].includes(err.status) ? `No iNaturalist account called “${login}”. Check the spelling.` : err.message, true);
+    if (run === linkRun) say('user-status', [404, 422].includes(err.status) ? `No iNaturalist account called “${login}”. Check the spelling.` : err.message, true);
   }
+};
+
+$('no-inat').onclick = async () => {
+  const run = ++linkRun;
+  try {
+    await saveUser(NO_INAT);
+    if (run !== linkRun) return;
+    state.user = NO_INAT;
+    start();
+  } catch (e) { if (run === linkRun) say('user-status', e.message, true); }
 };
 
 function setRegion(region) {
@@ -867,7 +905,7 @@ $('cheat-form').onsubmit = async e => {
 
 // ---------- guest or account ----------
 function showWelcome(signingIn = false) {
-  session++; userRun++; listRun++;
+  session++; userRun++; listRun++; linkRun++;
   cloud.close();
   Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), research: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
@@ -878,7 +916,7 @@ function showWelcome(signingIn = false) {
 }
 
 function playAsGuest() {
-  session++;
+  session++; linkRun++;
   state.mode = 'guest';
   store.set('mode', 'guest');
   state.user = store.get('user');
@@ -930,11 +968,14 @@ function drawAccount() {
   $('delete-confirm').hidden = true;
 }
 
-// Guest marks for the same iNaturalist user that the account hasn't been offered yet.
+// Guest marks the account hasn't been offered yet: those made without iNaturalist, plus those for the
+// account's iNaturalist user (or the guest's, if the account has none).
 function guestMarks() {
   if (state.mode !== 'account' || !state.user) return {};
   const offered = new Set(store.get('offered:' + state.uid));
-  return Object.fromEntries(Object.entries(store.get('marks:' + state.user.login) || {}).filter(([id]) => !state.marks[id] && !offered.has(id)));
+  const login = state.user.login || store.get('user')?.login || '';
+  const marks = { ...store.get('marks:'), ...store.get('marks:' + login) };
+  return Object.fromEntries(Object.entries(marks).filter(([id]) => !state.marks[id] && !offered.has(id)));
 }
 
 function offerImport() {
@@ -1003,6 +1044,7 @@ $('my-photos').onchange = e => {
 
 $('open-setup').onclick = () => {
   $('username').value = state.user.login;
+  drawLink();
   show('setup');
 };
 $('close-setup').onclick = () => {
