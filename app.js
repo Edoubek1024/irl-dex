@@ -28,7 +28,7 @@ const state = {
   mode: null,         // 'guest' or 'account', once chosen
   uid: '', email: '', user: null, region: store.get('region'),
   finds: new Map(),   // posted to iNaturalist: id -> species
-  marks: {},          // made here: id -> { kind: 'found' | 'cheat', date, species }
+  marks: {},          // made here: id -> { kind, date, species }. `kind` is 'found'; old marks may say 'cheat', which means the same now
   known: new Set(),   // ids posted as of the last visit, used until finds has loaded
   mine: new Map(),    // the user's own photos: id -> photo
   noPhoto: new Set(), // posted without a photo
@@ -38,7 +38,7 @@ const state = {
   myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
   view: 'found', type: '', sort: 'seen', flip: false, q: '',
-  list: null, stale: false, // stale: marks changed in Settings since the list was drawn
+  list: null,
 };
 let session = 0, userRun = 0, listRun = 0, entryRun = 0; // let late responses be ignored
 
@@ -141,12 +141,11 @@ const ownPhoto = photo => ({ url: photo.url.replace('/square.', '/medium.'), cre
 const regionParams = r => r.placeId ? { place_id: r.placeId } : { lat: r.lat, lng: r.lng, radius: r.radius };
 
 // ---------- status ----------
-// Confirmed means Research Grade on iNaturalist, or cheated in Settings.
+// Confirmed means Research Grade on iNaturalist.
 // Unconfirmed is every other find: posted but not Research Grade, or only marked here.
 const isPosted = id => state.findsLoaded ? state.finds.has(id) : state.known.has(id);
-const isCheated = id => state.marks[id]?.kind === 'cheat' && !state.research.has(+id);
 function statusOf(id) {
-  if (state.research.has(+id) || isCheated(id)) return 'confirmed';
+  if (state.research.has(+id)) return 'confirmed';
   return isPosted(id) || state.marks[id] ? 'unconfirmed' : 'missing';
 }
 
@@ -160,10 +159,10 @@ function foundSpecies(view) {
   return [...all.values()].filter(s => belongs(s.id, view));
 }
 
-function setMark(species, kind) {
+function setMark(species, found) {
   const next = { ...state.marks };
   const { local, ...saved } = species; // regional counts aren't part of a mark, and firestore.rules refuses them
-  const mark = kind ? { kind, date: new Date().toLocaleDateString('en-CA'), species: saved } : null;
+  const mark = found ? { kind: 'found', date: new Date().toLocaleDateString('en-CA'), species: saved } : null;
   if (mark) next[species.id] = mark; else delete next[species.id];
   if (state.mode === 'account') {
     // If the save is refused, Firestore sends the old marks back through receiveMarks.
@@ -174,7 +173,7 @@ function setMark(species, kind) {
         const { [species.id]: _, ...rest } = state.marks;
         receiveMarks(before ? { ...rest, [species.id]: before } : rest);
       }
-      for (const id of ['save-status', 'cheat-status']) say(id, "That mark didn't save. " + e.message, true);
+      say('save-status', "That mark didn't save. " + e.message, true);
     });
   } else if (!store.set('marks:' + state.user.login, next)) throw new Error("Couldn't save. This browser's storage is full or turned off.");
   state.marks = next;
@@ -184,7 +183,7 @@ function setMark(species, kind) {
 // Account marks arriving from Firestore: this device's own changes, or another's.
 function receiveMarks(marks, saving) {
   const old = state.marks;
-  const changed = [...new Set([...Object.keys(old), ...Object.keys(marks)])].filter(id => old[id]?.kind !== marks[id]?.kind);
+  const changed = [...new Set([...Object.keys(old), ...Object.keys(marks)])].filter(id => !old[id] !== !marks[id]);
   state.marks = marks;
   keepAccount();
   if (saving) say('save-status', 'Saving to your account…');
@@ -193,7 +192,6 @@ function receiveMarks(marks, saving) {
   drawScore();
   for (const id of changed) redrawCard((marks[id] || old[id]).species);
   state.redrawEntry?.();
-  drawCheat();
 }
 
 // ---------- loading finds ----------
@@ -525,7 +523,6 @@ function newList() {
   $('grid').replaceChildren(...(saved?.key && saved.key === state.list.opening ? saved.rows : []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
-  state.stale = false;
   if ((view === 'all' || view === 'missing') && !q && !region) loadTotal(type);
   return loadMore();
 }
@@ -699,9 +696,9 @@ function openEntry(species) {
 
   const button = (text, iconName, onclick, className = '') =>
     el('button', { type: 'button', onclick, className: 'btn ' + className }, icon(iconName), text);
-  const mark = kind => () => {
+  const mark = found => () => {
     problem = '';
-    try { setMark(species, kind); if (kind) revealed = true; }
+    try { setMark(species, found); if (found) revealed = true; }
     catch (e) { problem = e.message; }
     drawScore();
     redrawCard(species);
@@ -712,7 +709,6 @@ function openEntry(species) {
     const status = statusOf(species.id);
     const onSite = isPosted(species.id);
     const marked = state.marks[species.id];
-    const cheated = isCheated(species.id);
     const mine = sightings?.results[0];
     const own = state.myPhotos && onSite && (state.mine.get(species.id) || (mine?.photos?.[0] && ownPhoto(mine.photos[0])));
     const photo = own || species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
@@ -731,11 +727,11 @@ function openEntry(species) {
 
     const actions = [];
     if (!revealed) actions.push(button('Reveal photo', 'visibility', () => { revealed = true; draw(); }));
-    if (status === 'missing') actions.push(button('Mark as found (not confirmed)', 'add_a_photo', mark('found'), 'yellow'));
-    if (marked && (!onSite || cheated)) actions.push(button('Remove my mark', 'undo', mark(null)));
+    if (status === 'missing') actions.push(button('Mark as found (not confirmed)', 'add_a_photo', mark(true), 'yellow'));
+    if (marked && !onSite) actions.push(button('Remove my mark', 'undo', mark(false)));
 
     const statusChip = status === 'missing' ? ['help', 'Not found yet']
-      : cheated ? ['terminal', 'Confirmed by cheat'] : status === 'confirmed' ? ['check_circle', 'Confirmed']
+      : status === 'confirmed' ? ['check_circle', 'Confirmed']
       : ['help', 'Found, not confirmed'];
     const summary = plainText(info?.wikipedia_summary);
     const hadFocus = $('entry-screen').contains(document.activeElement);
@@ -839,7 +835,6 @@ function show(screen) {
   $('choices').hidden = screen !== 'welcome';
   $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
   $('setup').hidden = screen !== 'setup';
-  $('cheat-form').hidden = !playing;
   $('photo-box').hidden = !playing || !state.user.login;
   $('board').hidden = screen !== 'board';
   $('board-box').hidden = !playing || !cloud.configured;
@@ -859,7 +854,6 @@ async function start() {
   offerImport();
   drawRegion();
   toggleRegion(false);
-  clearCheat();
   dexScroll = 0;
   show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
@@ -965,66 +959,6 @@ $('near-ask').onclick = async () => {
 };
 $('anywhere').onclick = () => setRegion(null);
 
-// ---------- cheat mode ----------
-let cheatRows = [], cheatRun = 0;
-const beforeCheat = new Map(); // so undoing a cheat brings back a plain "found" mark
-
-function clearCheat() {
-  cheatRun++;
-  cheatRows = [];
-  beforeCheat.clear();
-  $('cheat-search').value = '';
-  say('cheat-status', '');
-  drawCheat();
-}
-
-function cheatRow(species) {
-  const status = statusOf(species.id);
-  const cheated = isCheated(species.id);
-  const set = kind => () => {
-    const kindBefore = state.marks[species.id]?.kind;
-    if (kind === 'cheat' && kindBefore) beforeCheat.set(species.id, kindBefore);
-    try { setMark(species, kind); say('cheat-status', ''); }
-    catch (e) { return say('cheat-status', e.message, true); }
-    state.stale = true;
-    drawScore();
-    redrawCard(species);
-    state.redrawEntry?.();
-    drawCheat();
-    $('cheat-results').querySelector(`[data-id="${species.id}"] button`)?.focus();
-  };
-  const row = el('div', { className: 'result' }, picture(species, photoFor(species), 'square'),
-    el('span', {}, el('strong', { textContent: species.name }), el('small', { className: 'sci', textContent: species.sci })),
-    status === 'confirmed' && !cheated ? el('span', { className: 'chip confirmed', textContent: 'Confirmed' })
-      : cheated ? el('button', { type: 'button', className: 'btn', textContent: 'Undo', ariaLabel: 'Undo ' + species.name, onclick: set(beforeCheat.get(species.id) || null) })
-      : el('button', { type: 'button', className: 'btn cheat', textContent: 'Confirm', ariaLabel: 'Confirm ' + species.name, onclick: set('cheat') }));
-  row.dataset.id = species.id;
-  return row;
-}
-
-function drawCheat() { $('cheat-results').replaceChildren(...cheatRows.map(cheatRow)); }
-
-$('cheat-form').onsubmit = async e => {
-  e.preventDefault();
-  const q = $('cheat-search').value.trim();
-  if (!q) return;
-  const run = ++cheatRun;
-  cheatRows = [];
-  drawCheat();
-  say('cheat-status', 'Searching…');
-  try {
-    await state.findsReady; // so the buttons match what's already confirmed
-    const { results, total_results } = await api('/taxa', { q, rank: 'species,hybrid', is_active: true, per_page: 20 }); // finds can include hybrids
-    if (run !== cheatRun) return;
-    cheatRows = posted(results);
-    say('cheat-status', !cheatRows.length ? `No species match “${q}”.`
-      : total_results > results.length ? `Showing the first ${results.length} of ${total_results.toLocaleString()}. Type more of the name to narrow it down.` : '');
-    drawCheat();
-    await fillPhotos(cheatRows).catch(() => { /* type icons stand in */ });
-    if (run === cheatRun) drawCheat();
-  } catch (err) { if (run === cheatRun) say('cheat-status', err.message, true); }
-};
-
 // ---------- leaderboard ----------
 let boardRun = 0, scoreTimer = 0;
 let boardKind = store.get('boardKind') === 'animals' ? 'animals' : 'all';
@@ -1033,11 +967,11 @@ const BOARDS = {
   animals: { score: 'animalScore', found: 'animalsFound', confirmed: 'animalsConfirmed' },
 };
 
-// What the leaderboard ranks: Research Grade species, then all finds. Cheats don't count.
+// What the leaderboard ranks: Research Grade species, then all finds.
 function myScores() {
-  const real = foundIds().filter(id => isPosted(id) || state.marks[id]?.kind !== 'cheat');
+  const found = foundIds();
   const scores = {};
-  for (const [kind, ids] of [['all', real], ['animals', real.filter(isAnimal)]]) {
+  for (const [kind, ids] of [['all', found], ['animals', found.filter(isAnimal)]]) {
     const confirmed = ids.filter(id => state.research.has(id)).length, keys = BOARDS[kind];
     Object.assign(scores, { [keys.found]: ids.length, [keys.confirmed]: confirmed, [keys.score]: confirmed * 1e7 + ids.length });
   }
@@ -1080,7 +1014,7 @@ function drawBoardBox() {
   const signedIn = state.mode === 'account';
   $('board-fields').hidden = !signedIn;
   $('board-hint').textContent = signedIn
-    ? 'When this is on, anyone can see your name, how many species you’ve found and how many are confirmed. Cheats don’t count.'
+    ? 'When this is on, anyone can see your name, how many species you’ve found and how many are confirmed.'
     : 'Sign in or create an account to put yourself on the leaderboard.';
   $('board-public').checked = !!state.board;
   if (document.activeElement !== $('board-name')) $('board-name').value = state.board?.name || $('board-name').value || state.user?.login?.slice(0, 30) || '';
@@ -1270,8 +1204,8 @@ async function connect() {
     if (run !== session) return cloud.close();
     connected = true;
     say('save-status', '');
-    const kinds = all => JSON.stringify(Object.entries(all).map(([id, m]) => [id, m.kind]).sort());
-    const changed = kinds(marks) !== kinds(state.marks);
+    const ids = all => Object.keys(all).sort().join();
+    const changed = ids(marks) !== ids(state.marks);
     receiveMarks(marks);
     loadEntry();
     if (link === linkRun && inat?.login !== state.user?.login) { state.user = inat; start(); } // changed on another device
@@ -1303,7 +1237,7 @@ function guestMarks() {
   const offered = new Set(store.get('offered:' + state.uid));
   const login = state.user.login || store.get('user')?.login || '';
   const marks = { ...store.get('marks:'), ...store.get('marks:' + login) };
-  return Object.fromEntries(Object.entries(marks).filter(([id]) => !state.marks[id] && !offered.has(id)));
+  return Object.fromEntries(Object.entries(marks).filter(([id]) => !state.marks[id] && !offered.has(id)).map(([id, m]) => [id, { ...m, kind: 'found' }]));
 }
 
 function offerImport() {
@@ -1365,7 +1299,6 @@ $('my-photos').onchange = e => {
   state.myPhotos = e.target.checked;
   store.set('myPhotos', state.myPhotos);
   redrawAll();
-  drawCheat();
   state.redrawEntry?.();
   loadMyPhotos(state.list.rows);
 };
@@ -1376,9 +1309,7 @@ $('open-setup').onclick = () => {
   show('setup');
 };
 $('close-setup').onclick = () => {
-  if (state.stale) dexScroll = 0;
   show('dex');
-  if (state.stale) newList();
 };
 $('refresh').onclick = start;
 $('more').onclick = loadMore;

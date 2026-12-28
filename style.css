@@ -89,10 +89,6 @@ footer { margin-top: auto; padding-top: 8px; text-align: center; color: var(--mu
 .btn.danger { background: var(--void); border: 1px solid var(--bad); color: var(--bad-light); }
 .btn.danger .icon { color: inherit; }
 .btn.white { background: #fff; border-color: #cbb; color: var(--bad); }
-.btn.cheat { background: var(--void); border: 2px dashed var(--good); color: #4ade80; text-shadow: -2px 0 rgb(255 77 77 / .7), 2px 0 rgb(52 181 250 / .7); }
-.btn.cheat .icon { color: var(--good); text-shadow: none; }
-.btn.cheat:hover { animation: glitch .25s steps(2) 2; }
-@keyframes glitch { 50% { transform: translate(2px, -1px) skewX(-4deg); } }
 .link { padding: 4px 0; border: 0; background: none; color: var(--glow); font-size: 13px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .split { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -108,11 +104,6 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .results:empty { display: none; }
 .results > button { padding: 10px 12px; text-align: left; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; }
 .results > button:hover { border-color: var(--lens); }
-.result { display: flex; align-items: center; gap: 10px; padding: 8px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; }
-.result .pic { flex: none; width: 48px; font-size: 1.6rem; }
-.result > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.result strong, .result small { display: block; }
-.result .btn { width: auto; min-width: 84px; }
 .alert { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: #a01616; border: 1px solid var(--bad-light); border-radius: 8px; }
 
 /* ---------- welcome and sign in ---------- */

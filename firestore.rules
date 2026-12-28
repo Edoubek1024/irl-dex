@@ -13,7 +13,7 @@ service cloud.firestore {
 
       match /marks/{speciesId} {
         function validMark(d) {
-          return d.keys().hasOnly(['kind', 'date', 'species']) && d.kind in ['found', 'cheat']
+          return d.keys().hasOnly(['kind', 'date', 'species']) && d.kind == 'found'
             && d.date is string && d.date.size() <= 10
             && d.species.keys().hasOnly(['id', 'sci', 'name', 'type', 'seen', 'extinct', 'photo', 'swap'])
             && d.species.id is int && string(d.species.id) == speciesId

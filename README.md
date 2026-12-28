@@ -10,13 +10,11 @@ A field guide to every species posted to iNaturalist. Seek is the scanner; this 
 
 The dex opens on **Found**, which is everything confirmed and not confirmed.
 
-- **Confirmed:** at least one of your iNaturalist posts of it is Research Grade, or you confirmed it with cheat mode.
+- **Confirmed:** at least one of your iNaturalist posts of it is Research Grade.
 - **Not confirmed:** every other find: posted but not Research Grade, or only marked as found in this app.
 - **Missing:** everything else.
 
-**Cheat mode** is in Settings. Look up a creature there to mark it as found and confirmed without posting it.
-
-**Leaderboard** shows the top 100 people and your own rank, for all species or animals only. You're only listed if you have an account and turn it on in Settings, under a name you choose; turning it off deletes your entry. It ranks by Research Grade species, then by species found, and cheats don't count. Scores come from each person's browser and usernames aren't verified, so treat it as an honor system.
+**Leaderboard** shows the top 100 people and your own rank, for all species or animals only. You're only listed if you have an account and turn it on in Settings, under a name you choose; turning it off deletes your entry. It ranks by Research Grade species, then by species found. Scores come from each person's browser and usernames aren't verified, so treat it as an honor system.
 
 **Photos** in Settings switches between your own iNaturalist photos and the general ones. It is saved per browser.
 
