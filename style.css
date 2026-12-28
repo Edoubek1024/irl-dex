@@ -128,6 +128,15 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-pressed="true"] { background: var(--blue); color: #fff; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#open-region { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-width: 0; min-height: 40px; padding: 4px 10px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+#open-region .icon { color: var(--good); }
+#region-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#open-region:hover, #open-region[aria-expanded="true"] { border-color: var(--lens); }
+.switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+.switch input { appearance: none; position: relative; flex: none; width: 44px; height: 24px; margin: 0; border: 1px solid var(--outline); border-radius: 12px; background: var(--top); cursor: pointer; transition: background .12s; }
+.switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform .12s; }
+.switch input:checked { background: var(--good); }
+.switch input:checked::after { transform: translateX(20px); background: var(--good-ink); }
 .filters select { flex: 1 1 130px; min-height: 36px; padding: 4px 8px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
 .card { content-visibility: auto; contain-intrinsic-size: auto 220px; position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; text-align: left; background: var(--mid); border: 1px solid var(--line); border-radius: 12px; }

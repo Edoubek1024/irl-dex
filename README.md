@@ -3,7 +3,7 @@
 A field guide to every species on iNaturalist. Seek is the scanner; this app shows what you've found.
 
 1. Open https://edoubek1024.github.io/irl-dex/, or open `index.html` from this folder. There is nothing to install.
-2. Continue as a guest or use an account, then enter an iNaturalist username. Picking a region is optional.
+2. Continue as a guest or use an account, then enter an iNaturalist username. Use **Region** above the list to see only species recorded in a place, most common first.
 3. In Seek, sign in with that iNaturalist account and post your sightings. Then press **Check for new**.
 
 ## Statuses
@@ -14,12 +14,14 @@ A field guide to every species on iNaturalist. Seek is the scanner; this app sho
 
 **Cheat mode** is in Settings. Look up a creature there to mark it as found and confirmed without posting it.
 
+**Photos** in Settings switches between your own iNaturalist photos and the general ones. It is saved per browser.
+
 ## Good to know
 
 - Species numbers are iNaturalist's own ID numbers, so they have gaps.
-- "Most seen" stops at 10,000 species because of an iNaturalist limit. "A to Z" and "Number" go through all of them.
+- "Most common" stops at 10,000 species because of an iNaturalist limit. "A to Z" and "Number" go through all of them.
 - iNaturalist can't sort by name, so "A to Z" uses the index in `az/`. It is a snapshot; `tools/build-az.js` explains how to refresh it.
-- With a region set, All and Missing list species with a confirmed sighting there.
+- With a region set, every tab lists only species with a Research Grade sighting there, whoever saw them.
 - Guest marks are saved only in the browser you made them in. Clearing its site data deletes them.
 - Account marks are saved in Firestore and sync between devices.
 - Only public data is read, and marks are never sent to iNaturalist.

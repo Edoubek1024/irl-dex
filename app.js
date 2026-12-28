@@ -1,6 +1,6 @@
 'use strict';
 
-const API = 'https://api.inaturalist.org/v1';
+const API = 'https://api.inaturalist.org';
 const PAGE = 100;
 const MAX_PAGE = 10000 / PAGE; // iNaturalist won't page past 10,000 results
 const TYPES = {
@@ -26,8 +26,11 @@ const state = {
   finds: new Map(),   // posted to iNaturalist: id -> species
   marks: {},          // made here: id -> { kind: 'found' | 'cheat', date, species }
   known: new Set(),   // ids posted as of the last visit, used until finds has loaded
+  mine: new Map(),    // the user's own photos: id -> photo
+  noPhoto: new Set(), // posted without a photo
+  myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
-  view: 'all', type: '', sort: 'seen', q: '',
+  view: 'confirmed', type: '', sort: 'seen', q: '',
   list: null, stale: false, // stale: marks changed in Settings since the list was drawn
 };
 let session = 0, userRun = 0, listRun = 0, entryRun = 0; // let late responses be ignored
@@ -44,7 +47,7 @@ async function api(path, params = {}) {
   let res;
   // When iNaturalist throttles us the browser may only report a failed request, so retry both.
   for (const wait of [4000, 12000, 0]) {
-    res = await fetch(`${API}${path}?${query}`).catch(() => null);
+    res = await fetch(`${API}${path.startsWith('/v2/') ? '' : '/v1'}${path}?${query}`).catch(() => null);
     if ((res && res.status !== 429) || !wait || !navigator.onLine) break;
     await new Promise(resolve => setTimeout(resolve, wait));
   }
@@ -99,6 +102,35 @@ async function fillPhotos(species) {
 
 // Lets "kakapo" match "Kākāpō".
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// The user's own photo when they want it and have one, otherwise the general photo.
+const photoFor = s => (state.myPhotos && isPosted(s.id) && state.mine.get(s.id)) || s.photo;
+
+async function loadMyPhotos(species) {
+  if (!state.myPhotos) return;
+  const { login } = state.user, run = userRun;
+  const want = new Map(species.filter(s => isPosted(s.id) && !state.mine.has(s.id) && !state.noPhoto.has(s.id)).map(s => [s.id, s]));
+  if (!want.size) return;
+  try {
+    // Common species can fill a whole page, so keep asking for the ones still missing.
+    for (let tries = 0; want.size && tries < 8; tries++) {
+      const { results, total_results } = await api('/v2/observations', {
+        user_login: login, photos: true, per_page: 200, taxon_id: [...want.keys()].join(','),
+        fields: '(photos:(url:!t,attribution:!t),taxon:(id:!t,ancestor_ids:!t))',
+      });
+      if (run !== userRun) return;
+      for (const { photos, taxon } of results) for (const id of new Set([taxon?.id, ...(taxon?.ancestor_ids || [])])) {
+        if (!want.has(id) || !photos?.[0]?.url) continue;
+        state.mine.set(id, ownPhoto(photos[0]));
+        redrawCard(want.get(id));
+        want.delete(id);
+      }
+      if (results.length >= total_results) { for (const id of want.keys()) state.noPhoto.add(id); break; }
+    }
+  } catch { /* general photos stand in */ }
+  if (run === userRun) store.set('mine:' + login, [...state.mine].slice(-2000));
+}
+const ownPhoto = photo => ({ url: photo.url.replace('/square.', '/medium.'), credit: photo.attribution, mine: true });
+
 const regionParams = r => r.placeId ? { place_id: r.placeId } : { lat: r.lat, lng: r.lng, radius: r.radius };
 
 // ---------- status ----------
@@ -118,7 +150,8 @@ function foundSpecies(status) {
 
 function setMark(species, kind) {
   const next = { ...state.marks };
-  const mark = kind ? { kind, date: new Date().toLocaleDateString('en-CA'), species } : null;
+  const { local, ...saved } = species; // regional counts aren't part of a mark, and firestore.rules refuses them
+  const mark = kind ? { kind, date: new Date().toLocaleDateString('en-CA'), species: saved } : null;
   if (mark) next[species.id] = mark; else delete next[species.id];
   if (state.mode === 'account') {
     // If the save is refused, Firestore sends the old marks back through receiveMarks.
@@ -170,6 +203,8 @@ async function loadFinds() {
   state.findsLoaded = false;
   const before = store.get('posted:' + login);
   state.known = new Set(before);
+  state.mine = new Map(store.get('mine:' + login));
+  state.noPhoto = new Set();
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
   $('trainer-name').textContent = login;
   drawScore();
@@ -225,7 +260,7 @@ const sortKey = name => name.normalize('NFD').replace(/[\p{M}\p{Lm}]/gu, '').rep
 
 function sortSpecies(rows, sort) {
   if (sort === 'number') return rows.sort((a, b) => a.id - b.id);
-  if (sort === 'seen') return rows.sort((a, b) => b.seen - a.seen);
+  if (sort === 'seen') return rows.sort((a, b) => (b.local ?? b.seen) - (a.local ?? a.seen));
   const keys = new Map(rows.map(s => [s, sortKey(s.name)]));
   return rows.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : a.id - b.id);
 }
@@ -237,16 +272,23 @@ async function everything({ size, most, get }) {
   const pages = Array.from({ length: Math.max(0, Math.ceil(first.total_results / size) - 1) }, (_, i) => i + 2);
   const results = [...first.results];
   while (pages.length) for (const data of await Promise.all(pages.splice(0, 3).map(get))) results.push(...data.results);
-  return [...new Map(results.map(r => slim(r.taxon || r)).map(s => [s.id, s])).values()];
+  return [...new Map(results.map(r => r.taxon ? { ...slim(r.taxon), local: r.count } : slim(r)).map(s => [s.id, s])).values()];
 }
 
-async function onlyInRegion(rows, inRegion) {
-  const local = new Set();
-  for (let i = 0; i < rows.length; i += 200) {
-    const { results } = await inRegion({ per_page: 200, taxon_id: rows.slice(i, i + 200).map(s => s.id).join(',') });
-    for (const r of results) local.add(r.taxon.id);
-  }
-  return rows.filter(s => local.has(s.id));
+// How often each species is seen in the chosen region. Keeps only those recorded there.
+const regionCounts = new Map(); // region -> Map of species id -> sightings
+async function inThisRegion(rows, region, inRegion) {
+  const key = JSON.stringify(regionParams(region));
+  if (!regionCounts.has(key)) regionCounts.set(key, new Map());
+  const counts = regionCounts.get(key);
+  const unknown = rows.filter(s => !counts.has(s.id)).map(s => s.id), chunks = [];
+  while (unknown.length) chunks.push(unknown.splice(0, 500));
+  while (chunks.length) await Promise.all(chunks.splice(0, 3).map(async ids => {
+    const { results } = await inRegion({ per_page: 500, taxon_id: ids.join(',') });
+    for (const id of ids) counts.set(id, 0);
+    for (const r of results) counts.set(r.taxon.id, r.count);
+  }));
+  return rows.filter(s => counts.get(s.id)).map(s => ({ ...s, local: counts.get(s.id) }));
 }
 
 // Reads one slice of the prebuilt A to Z index (see tools/build-az.js).
@@ -270,13 +312,19 @@ function makeSource() {
   const taxonFilter = type ? { taxon_id: TYPES[type][2] } : {};
   const taxa = { rank: 'species', is_active: true, per_page: PAGE, ...taxonFilter };
 
+  const inRegion = params => api('/observations/species_counts', {
+    ...regionParams(region), quality_grade: 'research', hrank: 'species', per_page: PAGE, ...params });
+
   if (view === 'confirmed' || view === 'unconfirmed') {
     let from = 0, rows;
     return async () => {
       await state.findsReady;
-      const text = fold(q);
-      rows ??= sortSpecies(foundSpecies(view)
-        .filter(s => (!type || s.type === type) && (!q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text))), sort);
+      if (!state.findsLoaded) throw Object.assign(new Error('This list may be out of date. Press “Check for new” to try again.'), { final: true });
+      if (!rows) {
+        const text = fold(q);
+        const matches = foundSpecies(view).filter(s => (!type || s.type === type) && (!q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text)));
+        rows = sortSpecies(region ? await inThisRegion(matches, region, inRegion) : matches, sort);
+      }
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
     };
@@ -294,18 +342,16 @@ function makeSource() {
   };
 
   let page = 0, cursor = 0, total = null;
-  const inRegion = params => api('/observations/species_counts', {
-    ...regionParams(region), quality_grade: 'research', hrank: 'species', per_page: PAGE, ...params });
 
   // iNaturalist can't sort these, so when they're few enough, load them all and sort here.
-  if ((q || region) && sort !== 'seen') {
+  if ((q || region) && (sort !== 'seen' || (q && region))) {
     let rows, from = 0;
     return async () => {
       rows ??= await everything(q
         ? { size: 200, most: 1000, get: page => api('/taxa', { ...taxa, q, per_page: 200, page }) }
         : { size: 500, most: 5000, get: page => inRegion({ ...taxonFilter, per_page: 500, page }) });
       if (!rows) return { species: [], total: 0, done: true, tooMany: true };
-      if (q && region && !from) rows = await onlyInRegion(rows, inRegion);
+      if (q && region && !from) rows = await inThisRegion(rows, region, inRegion);
       if (!from) sortSpecies(rows, sort);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
@@ -314,18 +360,14 @@ function makeSource() {
 
   if (q) return async () => {
     const data = await api('/taxa', { ...taxa, q, page: page + 1 });
-    let local = null;
-    if (region && data.results.length) local = await inRegion({ taxon_id: data.results.map(t => t.id).join(',') });
     page++;
-    const done = !data.results.length || page * PAGE >= data.total_results || page >= MAX_PAGE;
-    if (!local) return { species: data.results.map(slim), total: region ? null : data.total_results, done };
-    return { species: local.results.map(r => slim(r.taxon)), total: null, done };
+    return { species: data.results.map(slim), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results || page >= MAX_PAGE };
   };
 
   if (region) return async () => {
     const data = await inRegion({ ...taxonFilter, page: page + 1, ...(view === 'missing' && { unobserved_by_user_id: user.id }) });
     page++;
-    return { species: data.results.map(r => slim(r.taxon)), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results };
+    return { species: data.results.map(r => ({ ...slim(r.taxon), local: r.count })), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results };
   };
 
   if (sort === 'name') return async () => {
@@ -358,9 +400,10 @@ function makeSource() {
 function newList() {
   state.list = { next: makeSource(), rows: [], total: null, done: false, capped: false, q: state.q, view: state.view };
   // The opening list barely changes, so show last visit's copy until the new one arrives.
+  const saved = store.get('opening');
   const { view, type, sort, q, region } = state;
-  state.list.opening = view === 'all' && sort === 'seen' && !type && !q && !region;
-  $('grid').replaceChildren(...(state.list.opening && store.get('opening') || []).map(s => card(s)));
+  state.list.opening = view === 'confirmed' && sort === 'seen' && !type && !q && JSON.stringify([state.uid, state.user.login, region]);
+  $('grid').replaceChildren(...(saved?.key && saved.key === state.list.opening ? saved.rows : []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
   state.stale = false;
@@ -387,6 +430,7 @@ async function loadMore() {
     }
   } catch (e) {
     if (run !== listRun) return;
+    if (e.final) list.done = true;
     $('grid').append(...visible(list, added).map(s => card(s)));
     $('more').hidden = list.done;
     $('more').disabled = false;
@@ -398,22 +442,22 @@ async function loadMore() {
   $('more').hidden = list.done;
   $('more').disabled = false;
   describeList();
+  loadMyPhotos(added);
   const bare = added.filter(s => s.swap);
   try { await fillPhotos(bare); } catch { return; /* type icons stand in */ }
   for (const species of bare) if (species.photo) redrawCard(species);
-  if (opening) store.set('opening', added);
+  if (opening) store.set('opening', { key: list.opening, rows: added });
 }
 
 function describeList() {
   const { list, region } = state;
   const shown = $('grid').childElementCount;
-  const foundView = list.view === 'confirmed' || list.view === 'unconfirmed';
-  const where = !region ? '' : foundView ? ' from anywhere in the world' : ` recorded in: ${region.name}`;
-  if (list.tooMany) return say('status', `Too many species to sort here. ${list.q ? 'Type more of the name' : 'Pick a type or a smaller region'}, or sort by most seen.`);
+  const where = !region ? '' : ` recorded in: ${region.name}`;
+  if (list.tooMany) return say('status', `Too many species to sort here. ${list.q ? 'Type more of the name' : 'Pick a type or a smaller region'}${list.q && region ? '' : ', or sort by most common'}.`);
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
-      : list.view === 'confirmed' ? 'Nothing confirmed yet.'
+      : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : 'Nothing confirmed yet. Post a sighting from Seek, or open All to browse every species.')
       : list.view === 'unconfirmed' ? 'Nothing here. Species you mark as found without posting them to iNaturalist show up here.'
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
       : 'No species here.');
@@ -440,7 +484,11 @@ function picture(species, photo, size, old) {
     const img = el('img', { alt: '', loading: 'lazy', decoding: 'async', src: url });
     // The card's copy is already downloaded, so it fills the frame until the big one arrives.
     if (size === 'medium') box.style.backgroundImage = `url("${sized(photo, 'small')}")`;
-    img.onerror = () => img.replaceWith(glyph());
+    img.onerror = () => {
+      if (!photo.mine) return img.replaceWith(glyph());
+      state.mine.delete(species.id); // the saved photo is gone, so use the general one
+      box.replaceWith(picture(species, species.photo, size));
+    };
     box.append(img);
   } else box.append(glyph());
   return box;
@@ -453,7 +501,7 @@ function card(species, old) {
   const classes = ['card', missing && 'locked', status === 'unconfirmed' && 'unconfirmed', isNew && 'fresh', state.openId === species.id && 'selected'];
   const node = el('button', { type: 'button', className: classes.filter(Boolean).join(' ') },
     // Missing species are blurred, so the tiniest photo will do.
-    picture(species, species.photo, missing ? 'square' : 'small', old?.querySelector('.pic')),
+    picture(species, photoFor(species), missing ? 'square' : 'small', old?.querySelector('.pic')),
     el('span', { className: 'card-text' },
       el('span', { className: 'num', textContent: number(species) }),
       el('span', { className: 'card-name', textContent: species.name })),
@@ -534,9 +582,8 @@ function openEntry(species) {
     const marked = state.marks[species.id];
     const cheated = status === 'confirmed' && !onSite;
     const mine = sightings?.results[0];
-    const own = mine?.photos?.[0];
-    const photo = own ? { url: own.url.replace('square', 'medium'), credit: own.attribution }
-      : species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
+    const own = state.myPhotos && onSite && (state.mine.get(species.id) || (mine?.photos?.[0] && ownPhoto(mine.photos[0])));
+    const photo = own || species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
 
     const facts = el('dl', { className: 'facts' });
     const fact = (k, v, wide) => facts.append(el('div', { className: wide ? 'wide' : '' }, el('dt', { textContent: k }), el('dd', { textContent: v })));
@@ -546,6 +593,7 @@ function openEntry(species) {
       if (mine.place_guess) fact('Where', mine.place_guess, true);
     }
     if (marked && !onSite) fact('Marked', formatDate(marked.date));
+    if (region && species.local) fact('Sightings in this region', species.local.toLocaleString());
     fact('Sightings worldwide', species.seen ? species.seen.toLocaleString() : 'None yet');
     if (months) fact('Best months here', months);
 
@@ -640,7 +688,7 @@ function show(screen) {
   $('choices').hidden = screen !== 'welcome';
   $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
   $('setup').hidden = screen !== 'setup';
-  $('cheat-form').hidden = !playing;
+  $('cheat-form').hidden = $('photo-box').hidden = !playing;
   $('close-setup').hidden = screen !== 'setup' || !playing;
   $('dex').hidden = $('open-setup').hidden = $('refresh').hidden = screen !== 'dex';
   $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup' }[screen] || 'IRL Dex';
@@ -653,6 +701,7 @@ async function start() {
   drawAccount();
   offerImport();
   drawRegion();
+  toggleRegion(false);
   clearCheat();
   dexScroll = 0;
   show(state.user ? 'dex' : 'setup');
@@ -666,7 +715,7 @@ async function start() {
   state.findsReady = loadFinds();
   newList();
   await state.findsReady;
-  if (run === userRun && state.list.rows.length) { redrawAll(); describeList(); }
+  if (run === userRun && state.list.rows.length) { redrawAll(); describeList(); loadMyPhotos(state.list.rows); }
 }
 
 $('user-form').onsubmit = async e => {
@@ -693,11 +742,21 @@ function setRegion(region) {
   store.set('region', region);
   $('place-results').replaceChildren();
   drawRegion();
-  if (state.user) { dexScroll = 0; show('dex'); newList(); }
+  toggleRegion(false);
+  if (state.user) newList();
 }
 
+function toggleRegion(open) {
+  $('place-form').hidden = !open;
+  $('open-region').setAttribute('aria-expanded', open);
+  if (open) $('place').focus(); else $('place-results').replaceChildren();
+}
+$('open-region').onclick = () => toggleRegion($('place-form').hidden);
+
 function drawRegion() {
-  say('place-status', state.region ? `Listing species recorded in: ${state.region.name}.` : 'Listing the whole world. Pick a region to list only species recorded there.');
+  $('region-name').textContent = 'Region: ' + (state.region?.name || 'whole world');
+  $('sort-common').textContent = state.region ? 'Sort: Most common here' : 'Sort: Most common';
+  say('place-status', 'Lists only species recorded there, starting with the most common.');
 }
 
 $('place-form').onsubmit = async e => {
@@ -708,6 +767,8 @@ $('place-form').onsubmit = async e => {
   $('place-results').replaceChildren();
   try {
     const { results } = await api('/places/autocomplete', { q, per_page: 8 });
+    const exact = place => fold(place.name) === fold(q);
+    results.sort((a, b) => exact(b) - exact(a)); // so “California” comes before “Baja California”
     say('place-status', results.length ? 'Pick a region:' : `Nothing found for “${q}”. Try a nearby city or county.`);
     $('place-results').replaceChildren(...results.map(p => {
       const name = p.display_name || p.name;
@@ -755,7 +816,7 @@ function cheatRow(species) {
     drawCheat();
     $('cheat-results').querySelector(`[data-id="${species.id}"] button`)?.focus();
   };
-  const row = el('div', { className: 'result' }, picture(species, species.photo, 'square'),
+  const row = el('div', { className: 'result' }, picture(species, photoFor(species), 'square'),
     el('span', {}, el('strong', { textContent: species.name }), el('small', { className: 'sci', textContent: species.sci })),
     status === 'confirmed' && !cheated ? el('span', { className: 'chip confirmed', textContent: 'Confirmed' })
       : cheated ? el('button', { type: 'button', className: 'btn', textContent: 'Undo', ariaLabel: 'Undo ' + species.name, onclick: set(beforeCheat.get(species.id) || null) })
@@ -897,6 +958,7 @@ $('forgot').onclick = async () => {
   } catch (e) { say('auth-status', e.message, true); }
 };
 $('sign-out').onclick = async () => {
+  store.set('opening', null);
   try { await cloud.signOut(); showWelcome(); } catch (e) { say('account-status', e.message, true); }
 };
 $('delete-account').onclick = () => { $('delete-confirm').hidden = false; $('delete-no').focus(); };
@@ -904,6 +966,7 @@ $('delete-no').onclick = () => { $('delete-confirm').hidden = true; };
 $('delete-yes').onclick = async () => {
   $('delete-yes').disabled = true;
   say('account-status', 'Deleting your account…');
+  store.set('opening', null);
   try { await cloud.deleteAccount(); showWelcome(); }
   catch (e) { say('account-status', e.message, true); }
   finally { $('delete-yes').disabled = false; }
@@ -911,9 +974,18 @@ $('delete-yes').onclick = async () => {
 if (!cloud.configured) { $('play-account').disabled = true; $('account-note').textContent = 'Accounts aren’t set up yet.'; }
 $('google').hidden = location.protocol === 'file:'; // Google sign-in needs a real web address
 
+$('my-photos').checked = state.myPhotos;
+$('my-photos').onchange = e => {
+  state.myPhotos = e.target.checked;
+  store.set('myPhotos', state.myPhotos);
+  redrawAll();
+  drawCheat();
+  state.redrawEntry?.();
+  loadMyPhotos(state.list.rows);
+};
+
 $('open-setup').onclick = () => {
   $('username').value = state.user.login;
-  drawRegion();
   show('setup');
 };
 $('close-setup').onclick = () => {

@@ -58,16 +58,11 @@
             <input id="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
             <button type="submit" class="btn blue">Use this username</button>
           </form>
-          <form id="place-form" class="panel">
-            <h2 class="panel-title"><label for="place">Region (optional)</label><span class="icon" aria-hidden="true">public</span></h2>
-            <p id="place-status" class="hint" role="status"></p>
-            <div class="searchbar"><span class="icon" aria-hidden="true">search</span><input id="place" type="search" autocomplete="off" placeholder="City, county, park, state…" required><button type="submit" aria-label="Search places"><span class="icon" aria-hidden="true">arrow_forward</span></button></div>
-            <div id="place-results" class="results"></div>
-            <div class="pair">
-              <button type="button" id="near-me" class="btn"><span class="icon" aria-hidden="true">my_location</span>Use my location</button>
-              <button type="button" id="anywhere" class="btn"><span class="icon" aria-hidden="true">public</span>Whole world</button>
-            </div>
-          </form>
+          <div id="photo-box" class="panel">
+            <h2 class="panel-title">Photos<span class="icon" aria-hidden="true">add_a_photo</span></h2>
+            <label class="switch">Use my own photos <input type="checkbox" id="my-photos" role="switch"></label>
+            <p class="hint">Shows the photos you posted to iNaturalist. Species without one use the general photo. Turn this off to use general photos for everything.</p>
+          </div>
           <form id="cheat-form" class="panel">
             <h2 class="panel-title"><label for="cheat-search">Cheat mode</label><span class="icon" aria-hidden="true">terminal</span></h2>
             <p class="hint">Look up any creature and mark it as found and confirmed. No iNaturalist post needed.</p>
@@ -111,19 +106,30 @@
           </div>
           <form id="search-form" class="searchbar" role="search"><span class="icon" aria-hidden="true">search</span><input id="search" type="search" aria-label="Search species" placeholder="Search any species by name or number"><button type="submit" aria-label="Search"><span class="icon" aria-hidden="true">arrow_forward</span></button></form>
           <div class="tabs" id="tabs">
-            <button type="button" data-view="all">All</button>
             <button type="button" data-view="confirmed">Confirmed</button>
             <button type="button" data-view="unconfirmed">Not confirmed</button>
             <button type="button" data-view="missing">Missing</button>
+            <button type="button" data-view="all">All</button>
           </div>
           <div class="filters">
+            <button type="button" id="open-region" aria-expanded="false" aria-controls="place-form"><span class="icon" aria-hidden="true">public</span><span id="region-name"></span></button>
             <select id="type" aria-label="Type"></select>
             <select id="sort" aria-label="Sort">
-              <option value="seen">Sort: Most seen</option>
+              <option value="seen" id="sort-common">Sort: Most common</option>
               <option value="name">Sort: A to Z</option>
               <option value="number">Sort: Number</option>
             </select>
           </div>
+          <form id="place-form" class="panel" hidden>
+            <h2 class="panel-title"><label for="place">Choose a region</label><span class="icon" aria-hidden="true">public</span></h2>
+            <p id="place-status" class="hint" role="status"></p>
+            <div class="searchbar"><span class="icon" aria-hidden="true">search</span><input id="place" type="search" autocomplete="off" placeholder="City, county, park, state…" required><button type="submit" aria-label="Search places"><span class="icon" aria-hidden="true">arrow_forward</span></button></div>
+            <div id="place-results" class="results"></div>
+            <div class="pair">
+              <button type="button" id="near-me" class="btn"><span class="icon" aria-hidden="true">my_location</span>Use my location</button>
+              <button type="button" id="anywhere" class="btn"><span class="icon" aria-hidden="true">public</span>Whole world</button>
+            </div>
+          </form>
           <p id="status" class="hint" role="status"></p>
           <div id="grid" class="grid"></div>
           <button id="more" class="btn blue" type="button" hidden>Show more</button>
