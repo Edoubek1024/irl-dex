@@ -125,7 +125,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 #near-ask { text-align: left; }
 .summary .split > :last-child { overflow-wrap: anywhere; text-align: right; }
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--void); border: 1px solid var(--line); border-radius: 8px; }
-.tabs button { flex: 1 1 auto; min-height: 36px; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; line-height: 14px; }
+.tabs button { flex: 1 1 auto; min-height: 36px; padding: 4px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; line-height: 14px; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-pressed="true"] { background: var(--blue); color: #fff; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

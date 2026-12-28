@@ -34,7 +34,7 @@ const state = {
   research: new Set(), // ids iNaturalist has confirmed (Research Grade)
   myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
-  view: 'confirmed', type: '', sort: 'seen', flip: false, q: '',
+  view: 'found', type: '', sort: 'seen', flip: false, q: '',
   list: null, stale: false, // stale: marks changed in Settings since the list was drawn
 };
 let session = 0, userRun = 0, listRun = 0, entryRun = 0; // let late responses be ignored
@@ -147,10 +147,14 @@ function statusOf(id) {
   return isPosted(id) || state.marks[id] ? 'unconfirmed' : 'missing';
 }
 
-function foundSpecies(status) {
+// Whether a species belongs on one of the tabs that list finds.
+const FOUND_VIEWS = ['found', 'confirmed', 'unconfirmed'];
+const belongs = (id, view) => view === 'found' ? statusOf(id) !== 'missing' : statusOf(id) === view;
+
+function foundSpecies(view) {
   const all = new Map(Object.values(state.marks).map(m => [m.species.id, m.species]));
   for (const [id, species] of state.finds) all.set(id, species);
-  return [...all.values()].filter(s => statusOf(s.id) === status);
+  return [...all.values()].filter(s => belongs(s.id, view));
 }
 
 function setMark(species, kind) {
@@ -412,7 +416,7 @@ function makeSource() {
 
   const text = fold(q);
   const matches = s => !q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text);
-  const foundOnly = view === 'confirmed' || view === 'unconfirmed';
+  const foundOnly = FOUND_VIEWS.includes(view);
   const needFinds = async () => {
     await state.findsReady;
     if (!state.findsLoaded) throw Object.assign(new Error('This list may be out of date. Press “Check for new” to try again.'), { final: true });
@@ -421,7 +425,7 @@ function makeSource() {
   if (region) return async () => {
     const top = await regionTop(region, taxonFilter);
     if (foundOnly) await needFinds();
-    const species = top.filter(s => matches(s) && (!foundOnly || statusOf(s.id) === view));
+    const species = top.filter(s => matches(s) && (!foundOnly || belongs(s.id, view)));
     return { species: sortSpecies(species, sort, flip), total: top.length, done: true };
   };
 
@@ -504,7 +508,7 @@ function newList() {
   // The opening list barely changes, so show last visit's copy until the new one arrives.
   const saved = store.get('opening');
   const { view, type, sort, flip, q, region } = state;
-  state.list.opening = view === 'confirmed' && sort === 'seen' && !flip && !type && !q && JSON.stringify(['research', state.uid, state.user.login, region]);
+  state.list.opening = view === 'found' && sort === 'seen' && !flip && !type && !q && JSON.stringify(['found', state.uid, state.user.login, region]);
   $('grid').replaceChildren(...(saved?.key && saved.key === state.list.opening ? saved.rows : []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
@@ -570,6 +574,7 @@ function describeList() {
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
+      : list.view === 'found' ? (region || state.type ? 'You haven’t found any of these yet.' : linked ? 'Nothing found yet. Post a sighting from Seek, or open All and mark the species you’ve found.' : 'Nothing found yet. Open All and mark the species you’ve found.')
       : list.view === 'confirmed' ? (region || state.type ? 'You have nothing confirmed here yet.' : !linked ? 'Nothing confirmed yet. To confirm finds, link iNaturalist in Settings. Finds you mark yourself are under Not confirmed.' : 'Nothing confirmed yet. A find is confirmed when its iNaturalist post reaches Research Grade. Until then it’s under Not confirmed.')
       : list.view === 'unconfirmed' ? !linked ? 'Nothing here. Open All or search for a species, then mark it as found.' : 'Nothing here. Finds that aren’t Research Grade on iNaturalist show up here.'
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
@@ -1101,7 +1106,7 @@ async function connect() {
     if (link === linkRun && inat?.login !== state.user?.login) { state.user = inat; start(); } // changed on another device
     else {
       offerImport();
-      if (changed && state.list && ['confirmed', 'unconfirmed'].includes(state.view)) newList();
+      if (changed && state.list && FOUND_VIEWS.includes(state.view)) newList();
     }
   } catch (e) {
     if (run !== session) return;

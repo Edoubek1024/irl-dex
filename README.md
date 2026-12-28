@@ -8,6 +8,8 @@ A field guide to every species posted to iNaturalist. Seek is the scanner; this 
 
 ## Statuses
 
+The dex opens on **Found**, which is everything confirmed and not confirmed.
+
 - **Confirmed:** at least one of your iNaturalist posts of it is Research Grade, or you confirmed it with cheat mode.
 - **Not confirmed:** every other find: posted but not Research Grade, or only marked as found in this app.
 - **Missing:** everything else.
