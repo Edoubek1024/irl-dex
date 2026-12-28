@@ -15,6 +15,7 @@ const TYPES = {
 };
 // Asks observations/species_counts for species rather than groups, leaving out retired names.
 const POSTED = { hrank: 'species', taxon_is_active: true };
+const ANIMALS = new Set(['Animalia', 'Mollusca', 'Insecta', 'Arachnida', 'Actinopterygii', 'Amphibia', 'Reptilia', 'Aves', 'Mammalia']);
 const typeOf = s => TYPES[s.type] || ['Unknown type', '❔'];
 
 const $ = id => document.getElementById(id);
@@ -31,6 +32,8 @@ const state = {
   known: new Set(),   // ids posted as of the last visit, used until finds has loaded
   mine: new Map(),    // the user's own photos: id -> photo
   noPhoto: new Set(), // posted without a photo
+  animals: new Set(), // which of the known ids are animals
+  board: null,        // the account's public leaderboard entry, if it has one
   research: new Set(), // ids iNaturalist has confirmed (Research Grade)
   myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
@@ -233,6 +236,7 @@ async function loadFinds() {
   const confirmedBefore = store.get('research:' + login);
   state.known = new Set(confirmedBefore && before); // older versions didn't save which were confirmed
   state.research = new Set(confirmedBefore);
+  state.animals = new Set(store.get('animals:' + login));
   state.mine = new Map(store.get('mine:' + login));
   state.noPhoto = new Set();
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
@@ -261,6 +265,7 @@ async function loadFinds() {
     if (before) state.fresh = new Set([...state.finds.keys()].filter(id => !seen.has(id)));
     store.set('posted:' + login, [...state.finds.keys()]);
     store.set('research:' + login, [...research]);
+    store.set('animals:' + login, [...state.finds.keys()].filter(isAnimal));
     say('finds-status', state.fresh.size ? `${state.fresh.size.toLocaleString()} new since your last visit!` : '');
     state.findsLoaded = true;
     drawScore();
@@ -275,15 +280,21 @@ async function loadFinds() {
 
 const foundIds = () => [...new Set([...(state.findsLoaded ? state.finds.keys() : state.known), ...Object.keys(state.marks).map(Number)])];
 
+function isAnimal(id) {
+  const species = state.finds.get(id) || state.marks[id]?.species;
+  return species ? ANIMALS.has(species.type) : state.animals.has(id);
+}
+
 function drawScore() {
   const ready = state.findsLoaded || state.known.size; // last visit's numbers show while the new ones load
   const found = foundIds();
   $('found-count').textContent = ready ? found.length.toLocaleString() : '…';
   $('confirmed-count').textContent = ready ? found.filter(id => statusOf(id) === 'confirmed').length.toLocaleString() : '…';
   drawPercents();
+  queueScore();
 }
 
-// How many species have ever been posted, of one type or of all. iNaturalist can take 10 seconds to
+// How many species have ever been posted, of one type, of all animals or of everything. iNaturalist can take 10 seconds to
 // count them, so the answer is kept for a day.
 const totals = store.get('totals') || {}; // type -> { count, day }
 const counting = new Set(); // types being asked about
@@ -292,7 +303,7 @@ async function loadTotal(type = '') {
   if (totals[type]?.day === day || counting.has(type)) return;
   counting.add(type);
   try {
-    const { total_results } = await api('/observations/species_counts', { ...POSTED, ...(type && { taxon_id: TYPES[type][2] }), per_page: 0 });
+    const { total_results } = await api('/observations/species_counts', { ...POSTED, ...(type && { taxon_id: type === 'animals' ? 1 : TYPES[type][2] }), per_page: 0 });
     totals[type] = { count: total_results, day };
     store.set('totals', totals);
     drawPercents();
@@ -307,9 +318,11 @@ function percent(part, whole) {
 }
 
 function drawPercents() {
-  const ready = state.findsLoaded || state.known.size, total = totals['']?.count;
+  const ready = state.findsLoaded || state.known.size, total = totals['']?.count, animals = totals.animals?.count;
   $('dex-total').textContent = total ? total.toLocaleString() : '…';
   $('dex-percent').textContent = ready && total ? percent(foundIds().length, total) : '…';
+  $('animal-total').textContent = animals ? animals.toLocaleString() : '…';
+  $('animal-percent').textContent = (state.findsLoaded || state.animals.size) && animals ? percent(foundIds().filter(isAnimal).length, animals) : '…';
   $('near-line').hidden = !near;
   $('near-ask').hidden = !!near || !navigator.geolocation;
   if (!near) return;
@@ -820,18 +833,20 @@ function drawLink() {
 let dexScroll = 0;
 function show(screen) {
   const scroller = wide.matches ? $('screen') : document.scrollingElement;
-  if (!$('dex').hidden && screen === 'setup') dexScroll = scroller.scrollTop;
-  const playing = screen === 'dex' || (screen === 'setup' && !!state.user);
+  if (!$('dex').hidden && (screen === 'setup' || screen === 'board')) dexScroll = scroller.scrollTop;
+  const playing = screen === 'dex' || screen === 'board' || (screen === 'setup' && !!state.user);
   $('welcome').hidden = screen !== 'welcome' && screen !== 'signin';
   $('choices').hidden = screen !== 'welcome';
   $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
   $('setup').hidden = screen !== 'setup';
   $('cheat-form').hidden = !playing;
   $('photo-box').hidden = !playing || !state.user.login;
-  $('close-setup').hidden = screen !== 'setup' || !playing;
+  $('board').hidden = screen !== 'board';
+  $('board-box').hidden = !playing || !cloud.configured;
+  $('close-setup').hidden = !playing || (screen !== 'setup' && screen !== 'board');
   $('dex').hidden = $('open-setup').hidden = screen !== 'dex';
   $('refresh').hidden = screen !== 'dex' || !state.user.login;
-  $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup' }[screen] || 'IRL Dex';
+  $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup', board: 'Leaderboard' }[screen] || 'IRL Dex';
   document.body.classList.toggle('solo', !playing);
   if (!playing && $('entry').open) $('entry').close();
   scroller.scrollTop = screen === 'dex' ? dexScroll : 0;
@@ -849,6 +864,7 @@ async function start() {
   show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
   loadTotal();
+  loadTotal('animals');
   refreshNear();
   if (state.user.login && !state.user.id) { // saved by an earlier version
     try { state.user = await findUser(state.user.login); await saveUser(state.user); }
@@ -1009,22 +1025,175 @@ $('cheat-form').onsubmit = async e => {
   } catch (err) { if (run === cheatRun) say('cheat-status', err.message, true); }
 };
 
+// ---------- leaderboard ----------
+let boardRun = 0, scoreTimer = 0;
+let boardKind = store.get('boardKind') === 'animals' ? 'animals' : 'all';
+const BOARDS = {
+  all: { score: 'score', found: 'found', confirmed: 'confirmed' },
+  animals: { score: 'animalScore', found: 'animalsFound', confirmed: 'animalsConfirmed' },
+};
+
+// What the leaderboard ranks: Research Grade species, then all finds. Cheats don't count.
+function myScores() {
+  const real = foundIds().filter(id => isPosted(id) || state.marks[id]?.kind !== 'cheat');
+  const scores = {};
+  for (const [kind, ids] of [['all', real], ['animals', real.filter(isAnimal)]]) {
+    const confirmed = ids.filter(id => state.research.has(id)).length, keys = BOARDS[kind];
+    Object.assign(scores, { [keys.found]: ids.length, [keys.confirmed]: confirmed, [keys.score]: confirmed * 1e7 + ids.length });
+  }
+  return scores;
+}
+
+function queueScore() {
+  clearTimeout(scoreTimer);
+  if (state.board) scoreTimer = setTimeout(publishScore, 2000); // several marks in a row make one update
+}
+
+async function publishScore() {
+  clearTimeout(scoreTimer);
+  if (!state.board || !connected || !state.findsLoaded) return;
+  const scores = myScores(), entry = { ...state.board, ...scores };
+  if (Object.keys(scores).every(key => scores[key] === state.board[key])) return;
+  const run = boardRun;
+  try {
+    const stillPublic = await cloud.updateEntry(entry);
+    if (run !== boardRun) return;
+    state.board = stillPublic ? entry : null;
+    keepAccount();
+    drawBoardBox();
+  } catch (e) { if (run === boardRun) say('board-status', "Your ranking didn't update. " + e.message, true); }
+}
+
+async function loadEntry() {
+  const run = boardRun;
+  try {
+    const entry = await cloud.myEntry();
+    if (run !== boardRun) return;
+    state.board = entry;
+    keepAccount();
+    drawBoardBox();
+    queueScore();
+  } catch (e) { if (run === boardRun) say('board-status', e.message, true); }
+}
+
+function drawBoardBox() {
+  const signedIn = state.mode === 'account';
+  $('board-fields').hidden = !signedIn;
+  $('board-hint').textContent = signedIn
+    ? 'When this is on, anyone can see your name, how many species you’ve found and how many are confirmed. Cheats don’t count.'
+    : 'Sign in or create an account to put yourself on the leaderboard.';
+  $('board-public').checked = !!state.board;
+  if (document.activeElement !== $('board-name')) $('board-name').value = state.board?.name || $('board-name').value || state.user?.login?.slice(0, 30) || '';
+}
+
+async function saveEntry(on) {
+  const name = $('board-name').value.trim();
+  if (on && !name) {
+    say('board-status', 'Enter a name for others to see first.', true);
+    drawBoardBox();
+    return $('board-name').focus();
+  }
+  const run = ++boardRun;
+  clearTimeout(scoreTimer);
+  $('board-public').disabled = true;
+  say('board-status', 'Saving…');
+  try {
+    if (on) {
+      await state.findsReady;
+      if (!state.findsLoaded) throw new Error('Your finds haven’t loaded, so there’s no score to share yet. Try again in a moment.');
+    }
+    if (run !== boardRun) return;
+    const entry = on ? { name, ...myScores() } : null;
+    await (on ? cloud.saveEntry(entry) : cloud.removeEntry());
+    if (run !== boardRun) return;
+    state.board = entry;
+    keepAccount();
+    say('board-status', on ? `You’re on the leaderboard as ${name}.` : 'You’re off the leaderboard.');
+  } catch (e) { if (run === boardRun) say('board-status', e.message, true); }
+  finally {
+    $('board-public').disabled = false;
+    if (run === boardRun) drawBoardBox();
+  }
+}
+
+let leadersRun = 0;
+const leaders = {}; // kind -> result, kept while the leaderboard is open
+async function drawLeaders() {
+  const run = ++leadersRun, kind = boardKind, keys = BOARDS[kind];
+  for (const b of $('board-tabs').children) b.setAttribute('aria-pressed', b.dataset.kind === kind);
+  const draw = ({ top, above, total, scores }) => {
+    const row = (entry, i) => {
+      const rank = top.findIndex(e => e[keys.score] === entry[keys.score]) + 1; // equal scores share a rank
+      const me = !!state.uid && entry.uid === state.uid;
+      return el('li', { className: me ? 'me' : '' },
+        el('span', { className: 'rank', textContent: '#' + rank }),
+        el('span', { className: 'who' }, el('strong', { textContent: entry.name }), me ? el('small', { textContent: 'You' }) : null),
+        el('span', { className: 'count good' }, el('strong', { textContent: entry[keys.confirmed].toLocaleString() }), el('small', { textContent: 'confirmed' })),
+        el('span', { className: 'count' }, el('strong', { textContent: entry[keys.found].toLocaleString() }), el('small', { textContent: 'found' })));
+    };
+    $('ranks').replaceChildren(...top.map(row));
+    const isPublic = !!state.board;
+    $('my-rank').textContent = above == null ? '–' : '#' + (above + 1).toLocaleString();
+    $('my-rank-note').textContent = above == null ? 'Your finds didn’t load, so your rank isn’t known.'
+      : isPublic ? `Your rank out of ${total.toLocaleString()}`
+      : `Where you’d rank out of ${(total + 1).toLocaleString()}. Only you can see this.`;
+    $('my-score').textContent = scores ? `${scores[keys.confirmed].toLocaleString()} confirmed, ${scores[keys.found].toLocaleString()} found` : '';
+    $('board-join').hidden = isPublic;
+    $('my-place').hidden = false;
+    say('ranks-status', top.length ? '' : 'Nobody is on the leaderboard yet.');
+  };
+  if (leaders[kind]) return draw(leaders[kind]);
+  $('ranks').replaceChildren();
+  $('my-place').hidden = true;
+  say('ranks-status', 'Loading the leaderboard…');
+  try {
+    await state.findsReady;
+    if (connected) await loadEntry(); // it may have been turned off on another device
+    await publishScore();
+    const scores = state.findsLoaded ? myScores() : null;
+    const result = { scores, ...await cloud.leaders(keys.score, scores?.[keys.score]) };
+    if (run !== leadersRun) return;
+    leaders[kind] = result;
+    draw(result);
+  } catch (e) { if (run === leadersRun) say('ranks-status', e.message, true); }
+}
+
+$('open-board').hidden = !cloud.configured;
+$('open-board').onclick = () => {
+  for (const kind in leaders) delete leaders[kind];
+  show('board');
+  drawLeaders();
+};
+$('board-tabs').onclick = e => {
+  if (!e.target.dataset.kind) return;
+  boardKind = e.target.dataset.kind;
+  store.set('boardKind', boardKind);
+  drawLeaders();
+};
+$('board-join').onclick = () => { $('open-setup').click(); $('board-box').scrollIntoView({ block: 'center' }); };
+$('board-public').onchange = e => saveEntry(e.target.checked);
+$('board-name').onchange = () => { if (state.board && $('board-name').value.trim() !== state.board.name) saveEntry(true); };
+$('board-box').onsubmit = e => e.preventDefault();
+
 // ---------- guest or account ----------
 // This browser's copy of the signed-in account, so a reload can open the dex without waiting for Firebase.
 let connected = false; // listening for the account's marks
 function keepAccount() {
   if (state.mode !== 'account') return;
-  const { uid, email, user, marks } = state;
-  store.set('account', { uid, email, user, marks });
+  const { uid, email, user, marks, board } = state;
+  store.set('account', { uid, email, user, marks, board });
 }
 
 function showWelcome(signingIn = false) {
   session++; userRun++; listRun++; linkRun++;
   cloud.close();
-  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), research: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
+  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), research: new Set(), animals: new Set(), board: null, marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
   store.set('account', null);
   connected = false;
+  boardRun++;
+  say('board-status', '');
+  $('board-name').value = '';
   $('grid').replaceChildren();
   $('lens').classList.remove('busy');
   say('save-status', '');
@@ -1059,9 +1228,10 @@ async function authStep(message, step) {
     session++;
     connected = true;
     $('password').value = '';
-    Object.assign(state, { mode: 'account', uid: user.uid, email: user.email || '', user: inat, marks });
+    Object.assign(state, { mode: 'account', uid: user.uid, email: user.email || '', user: inat, marks, board: null });
     store.set('mode', 'account');
     start();
+    loadEntry();
   } catch (e) {
     if (run === session) say('auth-status', e.message, true);
   } finally { busyAuth(false); $('auth-form').classList.remove('connecting'); }
@@ -1081,7 +1251,7 @@ async function openAuth() {
 // Opens the dex from this browser's copy of the account, then catches up with Firebase.
 function resumeAccount(saved) {
   session++;
-  Object.assign(state, { mode: 'account', uid: saved.uid, email: saved.email, user: saved.user, marks: saved.marks });
+  Object.assign(state, { mode: 'account', uid: saved.uid, email: saved.email, user: saved.user, marks: saved.marks, board: saved.board || null });
   start();
   connect();
 }
@@ -1103,6 +1273,7 @@ async function connect() {
     const kinds = all => JSON.stringify(Object.entries(all).map(([id, m]) => [id, m.kind]).sort());
     const changed = kinds(marks) !== kinds(state.marks);
     receiveMarks(marks);
+    loadEntry();
     if (link === linkRun && inat?.login !== state.user?.login) { state.user = inat; start(); } // changed on another device
     else {
       offerImport();
@@ -1122,6 +1293,7 @@ function drawAccount() {
   $('go-sign-in').hidden = signedIn || !cloud.configured;
   $('sign-out').hidden = $('delete-account').hidden = !signedIn;
   $('delete-confirm').hidden = true;
+  drawBoardBox();
 }
 
 // Guest marks the account hasn't been offered yet: those made without iNaturalist, plus those for the

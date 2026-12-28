@@ -63,6 +63,18 @@ a { color: var(--glow); }
 .screen > section { display: flex; flex-direction: column; gap: 12px; }
 footer { margin-top: auto; padding-top: 8px; text-align: center; color: var(--muted); font-size: 12px; line-height: 16px; }
 
+/* ---------- leaderboard ---------- */
+#board-fields { display: flex; flex-direction: column; gap: 8px; }
+#ranks { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#ranks li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; }
+#ranks li.me { border-color: var(--lens); background: var(--high); }
+#ranks strong, #ranks small { display: block; }
+#ranks small { color: var(--muted); font-size: 11px; line-height: 14px; }
+.rank { flex: none; min-width: 38px; font: 400 14px/18px var(--pixel); color: var(--glow); }
+.who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.count { flex: none; min-width: 58px; text-align: right; }
+.count.good strong { color: var(--good); }
+
 /* ---------- controls ---------- */
 .panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--low); border: 1px solid var(--line); border-radius: 12px; }
 .panel-title { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--line); font: 400 12px/16px var(--pixel); color: var(--glow); }

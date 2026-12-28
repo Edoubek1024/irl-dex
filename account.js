@@ -49,6 +49,7 @@ const cloud = (() => {
   }
 
   const profileRef = () => F.doc(db, 'users', auth.currentUser.uid);
+  const entryRef = () => F.doc(db, 'leaderboard', auth.currentUser.uid);
   const marksRef = () => F.collection(db, 'users', auth.currentUser.uid, 'marks');
   const clean = mark => JSON.parse(JSON.stringify(mark)); // Firestore rejects undefined
 
@@ -98,12 +99,36 @@ const cloud = (() => {
       await init();
       await inBatches(Object.entries(marks), (batch, [id, mark]) => batch.set(F.doc(marksRef(), id), clean(mark)));
     }),
+    // The leaderboard. Having an entry is what makes someone public.
+    myEntry: guard(async () => { await init(); return (await F.getDocFromServer(entryRef())).data() || null; }),
+    saveEntry: guard(async entry => { await init(); await F.setDoc(entryRef(), entry); }),
+    // Returns false if the entry has gone, so another device's opt-out isn't undone.
+    updateEntry: guard(async entry => {
+      await init();
+      try { await F.updateDoc(entryRef(), entry); return true; }
+      catch (e) { if (e.code === 'not-found') return false; throw e; }
+    }),
+    removeEntry: guard(async () => { await init(); await F.deleteDoc(entryRef()); }),
+    // The best 100 by one score, how many people beat `mine`, and how many there are.
+    leaders: guard(async (field, mine) => {
+      await init();
+      const all = F.collection(db, 'leaderboard');
+      const count = async q => (await F.getCountFromServer(q)).data().count;
+      const [top, above, total] = await Promise.all([
+        F.getDocsFromServer(F.query(all, F.orderBy(field, 'desc'), F.limit(100))),
+        mine == null ? null : count(F.query(all, F.where(field, '>', mine))),
+        count(all),
+      ]);
+      return { top: top.docs.map(d => ({ uid: d.id, ...d.data() })), above, total };
+    }),
     deleteAccount: guard(async () => {
       await init();
       // Firebase refuses to delete a stale sign-in, so check before removing any data.
       const age = Date.now() - new Date(auth.currentUser.metadata.lastSignInTime);
       if (age > 4 * 60 * 1000) throw { code: 'auth/requires-recent-login' };
       close();
+      const entry = await F.getDocFromServer(entryRef()).catch(e => { if (e.code !== 'permission-denied') throw e; }); // refused if the rules predate the leaderboard
+      if (entry?.exists()) await F.deleteDoc(entryRef());
       const { docs } = await F.getDocsFromServer(marksRef());
       await inBatches(docs, (batch, d) => batch.delete(d.ref));
       await F.deleteDoc(profileRef());

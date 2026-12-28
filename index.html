@@ -22,7 +22,7 @@
         <div class="shell-buttons">
           <button id="refresh" class="key" type="button" hidden><span class="icon" aria-hidden="true">radar</span>Check for new</button>
           <button id="open-setup" class="key square" type="button" aria-label="Settings" hidden><span class="icon" aria-hidden="true">settings</span></button>
-          <button id="close-setup" class="key square" type="button" aria-label="Close settings" hidden><span class="icon" aria-hidden="true">close</span></button>
+          <button id="close-setup" class="key square" type="button" aria-label="Close" hidden><span class="icon" aria-hidden="true">close</span></button>
           <button id="auth-back" class="key" type="button" hidden><span class="icon" aria-hidden="true">arrow_back</span>Back</button>
         </div>
       </header>
@@ -47,7 +47,7 @@
             <button type="submit" class="btn blue" value="signIn">Sign in</button>
             <button type="submit" class="btn" value="signUp">Create account</button>
             <button type="button" id="google" class="btn">Continue with Google</button>
-            <p class="hint">Your account stores your email, your iNaturalist username if you add one, and your marked species. You can delete it at any time in Settings.</p>
+            <p class="hint">Your account stores your email, your iNaturalist username if you add one, and your marked species. It’s only public if you join the leaderboard. You can delete it at any time in Settings.</p>
           </form>
         </section>
 
@@ -64,6 +64,16 @@
             <label class="switch">Use my own photos <input type="checkbox" id="my-photos" role="switch"></label>
             <p class="hint">Shows the photos you posted to iNaturalist. Species without one use the general photo. Turn this off to use general photos for everything.</p>
           </div>
+          <form id="board-box" class="panel">
+            <h2 class="panel-title">Leaderboard<span aria-hidden="true">🏆</span></h2>
+            <div id="board-fields">
+              <label class="switch">Show me on the public leaderboard <input type="checkbox" id="board-public" role="switch"></label>
+              <label for="board-name" class="hint">Name others see</label>
+              <input id="board-name" maxlength="30" autocomplete="off" spellcheck="false">
+            </div>
+            <p id="board-hint" class="hint"></p>
+            <p id="board-status" class="hint" role="status"></p>
+          </form>
           <form id="cheat-form" class="panel">
             <h2 class="panel-title"><label for="cheat-search">Cheat mode</label><span class="icon" aria-hidden="true">terminal</span></h2>
             <p class="hint">Look up any creature and mark it as found and confirmed. No iNaturalist post needed.</p>
@@ -88,6 +98,21 @@
           </div>
         </section>
 
+        <section id="board" hidden>
+          <div class="tabs" id="board-tabs">
+            <button type="button" data-kind="all">All species</button>
+            <button type="button" data-kind="animals">Animals only</button>
+          </div>
+          <div id="my-place" class="panel" hidden>
+            <p class="score good"><strong id="my-rank"></strong> <span id="my-rank-note"></span></p>
+            <p id="my-score" class="hint"></p>
+            <button type="button" id="board-join" class="btn blue">Join the leaderboard</button>
+          </div>
+          <p id="ranks-status" class="hint" role="status"></p>
+          <ol id="ranks"></ol>
+          <p class="hint">Top 100, ranked by species confirmed on iNaturalist (Research Grade), then by species found. Cheats don’t count. Names and usernames aren’t verified.</p>
+        </section>
+
         <section id="dex" hidden>
           <div class="panel summary">
             <div class="pair">
@@ -95,9 +120,11 @@
               <p class="score good"><strong id="confirmed-count">…</strong> <span id="confirmed-label"></span></p>
             </div>
             <div class="split hint"><span><b id="dex-percent" class="tag">…</b> of <b id="dex-total" class="tag">…</b> species</span><span id="trainer-name" class="tag"></span></div>
+            <p class="hint"><b id="animal-percent" class="tag">…</b> of <b id="animal-total" class="tag">…</b> animals</p>
             <p id="near-line" class="hint" hidden><b id="near-percent" class="tag"></b> of the <span id="near-size"></span> most common within 50 km</p>
             <button type="button" id="near-ask" class="link" hidden>Show my progress within 50 km</button>
             <p id="near-status" class="hint" role="status"></p>
+            <button type="button" id="open-board" class="btn"><span aria-hidden="true">🏆</span>Leaderboard</button>
             <p id="finds-status" class="hint" role="status"></p>
             <p id="save-status" class="hint" role="status"></p>
           </div>

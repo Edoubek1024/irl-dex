@@ -23,5 +23,26 @@ service cloud.firestore {
         allow create, update: if isOwner() && validMark(request.resource.data);
       }
     }
+
+    // One entry per person who chose to be public. Anyone can read these.
+    match /leaderboard/{uid} {
+      function isOwner() { return request.auth != null && request.auth.uid == uid; }
+      // Ranked by confirmed, then found, packed into one number so no extra index is needed.
+      function validScore(found, confirmed, score) {
+        return found is int && confirmed is int && score is int
+          && confirmed >= 0 && confirmed <= found && found < 10000000
+          && score == confirmed * 10000000 + found;
+      }
+      function validEntry(d) {
+        return d.keys().hasOnly(['name', 'found', 'confirmed', 'score', 'animalsFound', 'animalsConfirmed', 'animalScore'])
+          && d.name is string && d.name.size() >= 1 && d.name.size() <= 30
+          && validScore(d.found, d.confirmed, d.score)
+          && validScore(d.animalsFound, d.animalsConfirmed, d.animalScore)
+          && d.animalsFound <= d.found && d.animalsConfirmed <= d.confirmed;
+      }
+      allow read: if true;
+      allow delete: if isOwner();
+      allow create, update: if isOwner() && validEntry(request.resource.data);
+    }
   }
 }
