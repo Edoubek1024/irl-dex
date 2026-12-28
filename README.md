@@ -23,7 +23,7 @@ A field guide to every species on iNaturalist. Seek is the scanner; this app sho
 - iNaturalist can't sort by name, so "A to Z" uses the index in `az/`. It is a snapshot; `tools/build-az.js` explains how to refresh it.
 - With a region set, every tab and search covers only the 100 species with the most Research Grade sightings there, whoever saw them. Picking a type gives the 100 most common of that type.
 - Guest marks are saved only in the browser you made them in. Clearing its site data deletes them.
-- Account marks are saved in Firestore and sync between devices.
+- Account marks are saved in Firestore and sync between devices. The browser keeps a copy so the dex opens right away; signing out removes it.
 - Only public data is read, and marks are never sent to iNaturalist.
 
 ## Turning on accounts (Firebase)

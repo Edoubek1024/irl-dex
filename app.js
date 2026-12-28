@@ -159,11 +159,17 @@ function setMark(species, kind) {
   if (state.mode === 'account') {
     // If the save is refused, Firestore sends the old marks back through receiveMarks.
     say('save-status', '');
+    const before = state.marks[species.id];
     cloud.saveMark(species.id, mark).catch(e => {
+      if (!connected && state.mode === 'account') { // not listening yet, so put the old mark back here
+        const { [species.id]: _, ...rest } = state.marks;
+        receiveMarks(before ? { ...rest, [species.id]: before } : rest);
+      }
       for (const id of ['save-status', 'cheat-status']) say(id, "That mark didn't save. " + e.message, true);
     });
   } else if (!store.set('marks:' + state.user.login, next)) throw new Error("Couldn't save. This browser's storage is full or turned off.");
   state.marks = next;
+  keepAccount();
 }
 
 // Account marks arriving from Firestore: this device's own changes, or another's.
@@ -171,6 +177,7 @@ function receiveMarks(marks, saving) {
   const old = state.marks;
   const changed = [...new Set([...Object.keys(old), ...Object.keys(marks)])].filter(id => old[id]?.kind !== marks[id]?.kind);
   state.marks = marks;
+  keepAccount();
   if (saving) say('save-status', 'Saving to your account…');
   else if (!$('save-status').classList.contains('error')) say('save-status', '');
   if (!changed.length) return;
@@ -744,6 +751,7 @@ function show(screen) {
 }
 
 async function start() {
+  keepAccount();
   drawAccount();
   drawLink();
   offerImport();
@@ -906,11 +914,21 @@ $('cheat-form').onsubmit = async e => {
 };
 
 // ---------- guest or account ----------
+// This browser's copy of the signed-in account, so a reload can open the dex without waiting for Firebase.
+let connected = false; // listening for the account's marks
+function keepAccount() {
+  if (state.mode !== 'account') return;
+  const { uid, email, user, marks } = state;
+  store.set('account', { uid, email, user, marks });
+}
+
 function showWelcome(signingIn = false) {
   session++; userRun++; listRun++; linkRun++;
   cloud.close();
   Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), research: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
+  store.set('account', null);
+  connected = false;
   $('grid').replaceChildren();
   $('lens').classList.remove('busy');
   say('save-status', '');
@@ -943,22 +961,62 @@ async function authStep(message, step) {
     const { inat, marks } = await cloud.open(receiveMarks, e => say('save-status', e.message, true));
     if (run !== session) return cloud.close();
     session++;
+    connected = true;
     $('password').value = '';
     Object.assign(state, { mode: 'account', uid: user.uid, email: user.email || '', user: inat, marks });
     store.set('mode', 'account');
     start();
   } catch (e) {
     if (run === session) say('auth-status', e.message, true);
-  } finally { busyAuth(false); }
+  } finally { busyAuth(false); $('auth-form').classList.remove('connecting'); }
 }
 
 let watching = false;
+function watchSignOut() {
+  if (!watching) { watching = true; cloud.onSignedOut(() => { if (state.mode === 'account') showWelcome(); }); }
+}
+
 async function openAuth() {
   showWelcome(true);
-  await authStep('Connecting…', async () => {
-    if (!watching) { watching = true; cloud.onSignedOut(() => { if (state.mode === 'account') showWelcome(); }); }
-    return cloud.init(); // someone may still be signed in
-  });
+  $('auth-form').classList.add('connecting'); // someone may still be signed in, so don't ask yet
+  await authStep('Connecting…', () => { watchSignOut(); return cloud.init(); });
+}
+
+// Opens the dex from this browser's copy of the account, then catches up with Firebase.
+function resumeAccount(saved) {
+  session++;
+  Object.assign(state, { mode: 'account', uid: saved.uid, email: saved.email, user: saved.user, marks: saved.marks });
+  start();
+  connect();
+}
+
+async function connect() {
+  const run = session, link = linkRun;
+  try {
+    const user = await cloud.init();
+    if (run !== session) return;
+    if (user?.uid !== state.uid) {
+      showWelcome(true);
+      return say('auth-status', 'You’ve been signed out. Sign in again to see your dex.');
+    }
+    watchSignOut();
+    const { inat, marks } = await cloud.open(receiveMarks, e => say('save-status', e.message, true));
+    if (run !== session) return cloud.close();
+    connected = true;
+    say('save-status', '');
+    const kinds = all => JSON.stringify(Object.entries(all).map(([id, m]) => [id, m.kind]).sort());
+    const changed = kinds(marks) !== kinds(state.marks);
+    receiveMarks(marks);
+    if (link === linkRun && inat?.login !== state.user?.login) { state.user = inat; start(); } // changed on another device
+    else {
+      offerImport();
+      if (changed && state.list && ['confirmed', 'unconfirmed'].includes(state.view)) newList();
+    }
+  } catch (e) {
+    if (run !== session) return;
+    say('save-status', 'Showing the copy of your dex saved in this browser. ' + e.message, true);
+    addEventListener('online', () => { if (run === session && !connected) connect(); }, { once: true });
+  }
 }
 
 function drawAccount() {
@@ -1070,6 +1128,7 @@ $('search').oninput = e => { if (!e.target.value && state.q) { state.q = ''; new
 
 // People who used the app before accounts existed were guests.
 const lastMode = store.get('mode') || (store.get('user') ? 'guest' : null);
-if (lastMode === 'account' && cloud.configured) openAuth();
+const lastAccount = store.get('account');
+if (lastMode === 'account' && cloud.configured) { if (lastAccount?.uid) resumeAccount(lastAccount); else openAuth(); }
 else if (lastMode === 'guest') playAsGuest();
 else showWelcome();

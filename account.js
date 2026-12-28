@@ -26,7 +26,7 @@ const cloud = (() => {
     'permission-denied': 'The database refused that. Check that the Firestore rules are published.',
     'unavailable': 'Couldn’t reach your account’s data. Check your connection.',
   };
-  const explain = e => new Error(MESSAGES[e.code] || `Something went wrong with your account (${e.code || e.message}).`);
+  const explain = e => e.explained ? e : new Error(MESSAGES[e.code] || `Something went wrong with your account (${e.code || e.message}).`);
   const guard = fn => async (...args) => { try { return await fn(...args); } catch (e) { throw explain(e); } };
 
   // Loads Firebase and returns whoever is still signed in, or null.
@@ -34,7 +34,7 @@ const cloud = (() => {
     ready ??= (async () => {
       let app;
       try { [app, A, F] = await Promise.all(['app', 'auth', 'firestore'].map(m => import(`${SDK}${m}.js`))); }
-      catch { throw new Error('Couldn’t load the account service. Check your connection and reload the page.'); }
+      catch { throw Object.assign(new Error('Couldn’t load the account service. Check your connection and reload the page.'), { explained: true }); }
       const { emulators, ...options } = config; // emulators is only set when testing
       const instance = app.initializeApp(options);
       auth = A.getAuth(instance);
@@ -84,16 +84,22 @@ const cloud = (() => {
     signUp: guard(async (email, password) => (await A.createUserWithEmailAndPassword(auth, email, password)).user),
     google: guard(async () => (await A.signInWithPopup(auth, new A.GoogleAuthProvider())).user),
     resetPassword: guard(email => A.sendPasswordResetEmail(auth, email)),
-    signOut: guard(() => { close(); return A.signOut(auth); }),
+    signOut: guard(async () => { await init(); close(); await A.signOut(auth); }),
     // Also catches being signed out in another tab.
     onSignedOut(callback) { A.onAuthStateChanged(auth, user => { if (!user) callback(); }); },
-    saveInat: guard(inat => F.setDoc(profileRef(), { inat })),
-    saveMark: guard((id, mark) => {
+    // The dex can be in use before Firebase has loaded, so writes wait for it.
+    saveInat: guard(async inat => { await init(); await F.setDoc(profileRef(), { inat }); }),
+    saveMark: guard(async (id, mark) => {
+      await init();
       const ref = F.doc(marksRef(), String(id));
       return mark ? F.setDoc(ref, clean(mark)) : F.deleteDoc(ref);
     }),
-    addMarks: guard(marks => inBatches(Object.entries(marks), (batch, [id, mark]) => batch.set(F.doc(marksRef(), id), clean(mark)))),
+    addMarks: guard(async marks => {
+      await init();
+      await inBatches(Object.entries(marks), (batch, [id, mark]) => batch.set(F.doc(marksRef(), id), clean(mark)));
+    }),
     deleteAccount: guard(async () => {
+      await init();
       // Firebase refuses to delete a stale sign-in, so check before removing any data.
       const age = Date.now() - new Date(auth.currentUser.metadata.lastSignInTime);
       if (age > 4 * 60 * 1000) throw { code: 'auth/requires-recent-login' };

@@ -107,6 +107,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 #choices, #auth-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 4px; }
 #choices h2, #auth-form h2 { font-size: 24px; line-height: 30px; font-weight: 800; }
 .choice { display: flex; align-items: center; gap: 12px; padding: 16px; text-align: left; background: var(--mid); border: 1px solid var(--line); border-bottom: 4px solid var(--void); border-radius: 12px; }
+#auth-form.connecting > :not(#auth-status) { display: none; }
 .choice.main { background: var(--blue); border-color: var(--lens) var(--lens) var(--lens-deep); }
 .choice:hover:enabled { filter: brightness(1.12); }
 .choice > span:nth-child(2) { flex: 1; }
