@@ -2,6 +2,7 @@
 
 const API = 'https://api.inaturalist.org';
 const PAGE = 100;
+const REGION_SIZE = 100; // a region's dex is only its most common species
 const MAX_PAGE = 10000 / PAGE; // iNaturalist won't page past 10,000 results
 const TYPES = {
   Plantae: ['Plant', '🌿', '47126'], Insecta: ['Insect', '🦋', '47158'], Aves: ['Bird', '🐦', '3'],
@@ -288,30 +289,27 @@ function sortSpecies(rows, sort) {
   return rows.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : a.id - b.id);
 }
 
-// Every result of a query, or null if there are more than `most`.
+// Every species matching a search, or null if there are more than `most`.
 async function everything({ size, most, get }) {
   const first = await get(1);
   if (first.total_results > most) return null;
   const pages = Array.from({ length: Math.max(0, Math.ceil(first.total_results / size) - 1) }, (_, i) => i + 2);
   const results = [...first.results];
   while (pages.length) for (const data of await Promise.all(pages.splice(0, 3).map(get))) results.push(...data.results);
-  return [...new Map(results.map(r => r.taxon ? { ...slim(r.taxon), local: r.count } : slim(r)).map(s => [s.id, s])).values()];
+  return [...new Map(results.map(slim).map(s => [s.id, s])).values()];
 }
 
-// How often each species is seen in the chosen region. Keeps only those recorded there.
-const regionCounts = new Map(); // region -> Map of species id -> sightings
-async function inThisRegion(rows, region, inRegion) {
-  const key = JSON.stringify(regionParams(region));
-  if (!regionCounts.has(key)) regionCounts.set(key, new Map());
-  const counts = regionCounts.get(key);
-  const unknown = rows.filter(s => !counts.has(s.id)).map(s => s.id), chunks = [];
-  while (unknown.length) chunks.push(unknown.splice(0, 500));
-  while (chunks.length) await Promise.all(chunks.splice(0, 3).map(async ids => {
-    const { results } = await inRegion({ per_page: 500, taxon_id: ids.join(',') });
-    for (const id of ids) counts.set(id, 0);
-    for (const r of results) counts.set(r.taxon.id, r.count);
-  }));
-  return rows.filter(s => counts.get(s.id)).map(s => ({ ...s, local: counts.get(s.id) }));
+// The most common species in a region, of one type if given. `local` is how often each is seen there.
+const regionTops = new Map(); // query -> promise of species
+function regionTop(region, taxonFilter) {
+  const query = { ...regionParams(region), ...taxonFilter, quality_grade: 'research', hrank: 'species', per_page: REGION_SIZE };
+  const key = JSON.stringify(query);
+  if (!regionTops.has(key)) {
+    regionTops.set(key, api('/observations/species_counts', query)
+      .then(d => d.results.map(r => ({ ...slim(r.taxon), local: r.count })))
+      .catch(e => { regionTops.delete(key); throw e; }));
+  }
+  return regionTops.get(key);
 }
 
 // Reads one slice of the prebuilt A to Z index (see tools/build-az.js).
@@ -331,23 +329,30 @@ async function alphabetical(name, from) {
 // ---------- listing species ----------
 // Each source returns the next batch: { species, total, done }.
 function makeSource() {
-  const { view, type, sort, q, region, user } = state;
+  const { view, type, sort, q, region } = state;
   const taxonFilter = type ? { taxon_id: TYPES[type][2] } : {};
   const taxa = { rank: 'species', is_active: true, per_page: PAGE, ...taxonFilter };
 
-  const inRegion = params => api('/observations/species_counts', {
-    ...regionParams(region), quality_grade: 'research', hrank: 'species', per_page: PAGE, ...params });
+  const text = fold(q);
+  const matches = s => !q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text);
+  const foundOnly = view === 'confirmed' || view === 'unconfirmed';
+  const needFinds = async () => {
+    await state.findsReady;
+    if (!state.findsLoaded) throw Object.assign(new Error('This list may be out of date. Press “Check for new” to try again.'), { final: true });
+  };
 
-  if (view === 'confirmed' || view === 'unconfirmed') {
+  if (region) return async () => {
+    const top = await regionTop(region, taxonFilter);
+    if (foundOnly) await needFinds();
+    const species = top.filter(s => matches(s) && (!foundOnly || statusOf(s.id) === view));
+    return { species: sortSpecies(species, sort), total: top.length, done: true };
+  };
+
+  if (foundOnly) {
     let from = 0, rows;
     return async () => {
-      await state.findsReady;
-      if (!state.findsLoaded) throw Object.assign(new Error('This list may be out of date. Press “Check for new” to try again.'), { final: true });
-      if (!rows) {
-        const text = fold(q);
-        const matches = foundSpecies(view).filter(s => (!type || s.type === type) && (!q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text)));
-        rows = sortSpecies(region ? await inThisRegion(matches, region, inRegion) : matches, sort);
-      }
+      await needFinds();
+      rows ??= sortSpecies(foundSpecies(view).filter(s => (!type || s.type === type) && matches(s)), sort);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
     };
@@ -366,15 +371,12 @@ function makeSource() {
 
   let page = 0, cursor = 0, total = null;
 
-  // iNaturalist can't sort these, so when they're few enough, load them all and sort here.
-  if ((q || region) && (sort !== 'seen' || (q && region))) {
+  // iNaturalist can't sort searches, so when there are few enough results, load them all and sort here.
+  if (q && sort !== 'seen') {
     let rows, from = 0;
     return async () => {
-      rows ??= await everything(q
-        ? { size: 200, most: 1000, get: page => api('/taxa', { ...taxa, q, per_page: 200, page }) }
-        : { size: 500, most: 5000, get: page => inRegion({ ...taxonFilter, per_page: 500, page }) });
+      rows ??= await everything({ size: 200, most: 1000, get: page => api('/taxa', { ...taxa, q, per_page: 200, page }) });
       if (!rows) return { species: [], total: 0, done: true, tooMany: true };
-      if (q && region && !from) rows = await inThisRegion(rows, region, inRegion);
       if (!from) sortSpecies(rows, sort);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
@@ -385,12 +387,6 @@ function makeSource() {
     const data = await api('/taxa', { ...taxa, q, page: page + 1 });
     page++;
     return { species: data.results.map(slim), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results || page >= MAX_PAGE };
-  };
-
-  if (region) return async () => {
-    const data = await inRegion({ ...taxonFilter, page: page + 1, ...(view === 'missing' && user.id && { unobserved_by_user_id: user.id }) });
-    page++;
-    return { species: data.results.map(r => ({ ...slim(r.taxon), local: r.count })), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results };
   };
 
   if (sort === 'name') return async () => {
@@ -475,8 +471,14 @@ async function loadMore() {
 function describeList() {
   const { list, region } = state, linked = state.user.login;
   const shown = $('grid').childElementCount;
-  const where = !region ? '' : ` recorded in: ${region.name}`;
-  if (list.tooMany) return say('status', `Too many species to sort here. ${list.q ? 'Type more of the name' : 'Pick a type or a smaller region'}${list.q && region ? '' : ', or sort by most common'}.`);
+  if (list.tooMany) return say('status', 'Too many species to sort here. Type more of the name, or sort by most common.');
+  if (region && list.total) {
+    // “within 50 km of you” reads on its own.
+    const place = (region.placeId ? 'in ' : '') + region.name + (state.type ? ` (${TYPES[state.type][0]})` : '');
+    const top = list.total < REGION_SIZE ? `${list.total} species recorded ${place}` : `${list.total} most common species ${place}`;
+    if (shown) return say('status', shown === list.total ? `Showing the ${top}.` : `Showing ${shown} of the ${top}.`);
+    if (list.q) return say('status', `No match for “${list.q}” in the ${top}. To search every species, set the region to the whole world.`);
+  }
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
@@ -486,7 +488,7 @@ function describeList() {
       : 'No species here.');
   }
   const total = list.total != null && list.view !== 'missing' ? ` of ${list.total.toLocaleString()}` : '';
-  say('status', `Showing ${shown.toLocaleString()}${total} species${where}.` +
+  say('status', `Showing ${shown.toLocaleString()}${total} species.` +
     (list.capped ? ' iNaturalist stops this list at 10,000. Pick a type, search, or change the sort to reach the rest.' : ''));
 }
 
@@ -810,8 +812,8 @@ $('open-region').onclick = () => toggleRegion($('place-form').hidden);
 
 function drawRegion() {
   $('region-name').textContent = 'Region: ' + (state.region?.name || 'whole world');
-  $('sort-common').textContent = state.region ? 'Sort: Most common here' : 'Sort: Most common';
-  say('place-status', 'Lists only species recorded there, starting with the most common.');
+  $('search').placeholder = state.region ? `Search these ${REGION_SIZE} species` : 'Search any species by name or number';
+  say('place-status', `Your dex becomes the ${REGION_SIZE} most common species there. Pick a type to get the ${REGION_SIZE} most common of that type.`);
 }
 
 $('place-form').onsubmit = async e => {
