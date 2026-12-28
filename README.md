@@ -1,6 +1,6 @@
-# IRL Pokédex
+# IRL Dex
 
-A Pokédex of every species on iNaturalist. Seek is the scanner; this app shows what you've found.
+A field guide to every species on iNaturalist. Seek is the scanner; this app shows what you've found.
 
 1. Open https://edoubek1024.github.io/irl-dex/, or open `index.html` from this folder. There is nothing to install.
 2. Continue as a guest or use an account, then enter an iNaturalist username. Picking a region is optional.

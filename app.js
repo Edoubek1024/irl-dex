@@ -25,7 +25,7 @@ const state = {
   uid: '', email: '', user: null, region: store.get('region'), cheat: !!store.get('cheat'),
   finds: new Map(),   // on iNaturalist: id -> { species, confirmed }
   marks: {},          // made here: id -> { kind: 'found' | 'cheat', date, species }
-  fresh: new Set(), findsLoaded: false, redrawEntry: null, findsReady: Promise.resolve(),
+  fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
   view: 'all', type: '', sort: 'seen', q: '',
   list: null,
 };
@@ -57,6 +57,8 @@ async function api(path, params = {}) {
   }
   return res.json();
 }
+
+const icon = name => el('span', { className: 'icon', ariaHidden: 'true', textContent: name });
 
 function say(id, message, isError = false) {
   $(id).textContent = message;
@@ -158,7 +160,7 @@ async function loadFinds() {
   state.finds = new Map(); state.fresh = new Set();
   state.findsLoaded = false;
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
-  $('trainer-name').textContent = 'Trainer: ' + login;
+  $('trainer-name').textContent = login;
   $('confirmed-count').textContent = $('unconfirmed-count').textContent = '…';
   say('finds-status', 'Loading your finds…');
   $('lens').classList.add('busy');
@@ -196,7 +198,7 @@ function drawScore() {
 }
 
 async function loadTotal() {
-  const show = n => { $('dex-total').textContent = `of ${n.toLocaleString()} species on iNaturalist`; };
+  const show = n => { $('dex-total').textContent = n.toLocaleString(); };
   const saved = store.get('total');
   if (saved) show(saved);
   try {
@@ -353,14 +355,16 @@ function card(species) {
   const status = statusOf(species.id);
   const missing = status === 'missing';
   const named = !missing || !!state.list.q; // searching for a name already gives it away
-  const node = el('button', { type: 'button', className: 'card' + (missing ? ' locked' : '') },
+  const isNew = state.fresh.has(species.id);
+  const classes = ['card', missing && 'locked', status === 'unconfirmed' && 'unconfirmed', isNew && 'fresh', state.openId === species.id && 'selected'];
+  const node = el('button', { type: 'button', className: classes.filter(Boolean).join(' ') },
     picture(species),
     el('span', { className: 'card-text' },
       el('span', { className: 'num', textContent: number(species) }),
-      el('br'),
       el('span', { className: 'card-name', textContent: named ? species.name : '???' })),
-    status === 'unconfirmed' ? el('span', { className: 'badge', textContent: 'Not confirmed' }) : null,
-    state.fresh.has(species.id) ? el('span', { className: 'new', textContent: 'New' }) : null);
+    el('span', { className: 'badges' },
+      isNew ? el('span', { className: 'badge new', textContent: 'New' }) : null,
+      status === 'unconfirmed' ? el('span', { className: 'badge', textContent: 'Unconfirmed' }) : null));
   node.dataset.id = species.id;
   node.onclick = () => openEntry(species, named);
   return node;
@@ -393,7 +397,21 @@ function plainText(html) {
 }
 
 function formatDate(iso) {
-  return iso ? new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { dateStyle: 'long' }) : 'Date not recorded';
+  return iso ? new Date(iso + 'T12:00:00').toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'Date not recorded';
+}
+
+// On wide screens the entry sits in the device's right half; on phones it covers the screen.
+const wide = matchMedia('(min-width: 1000px)');
+function showEntry() {
+  const dialog = $('entry');
+  if (wide.matches) dialog.show(); else if (!dialog.open) dialog.showModal();
+}
+wide.onchange = () => { if ($('entry').open) { $('entry').close(); showEntry(); } };
+$('entry-close').onclick = () => $('entry').close();
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && wide.matches && $('entry').open) $('entry').close(); });
+
+function selectCard(id) {
+  $('grid').querySelector(`[data-id="${id}"]`)?.classList.toggle('selected', id === state.openId);
 }
 
 function openEntry(species, named) {
@@ -403,7 +421,8 @@ function openEntry(species, named) {
   const posted = state.finds.has(species.id);
   let revealed = named, info = null, sightings = null, months = null, problem = '';
 
-  const button = (textContent, onclick, className = '') => el('button', { type: 'button', textContent, onclick, className });
+  const button = (text, iconName, onclick, className = '') =>
+    el('button', { type: 'button', onclick, className: 'btn ' + className }, icon(iconName), text);
   const mark = kind => () => {
     problem = '';
     try { setMark(species, kind); if (kind) revealed = true; }
@@ -424,50 +443,71 @@ function openEntry(species, named) {
       : species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
 
     const facts = el('dl', { className: 'facts' });
-    const fact = (k, v) => facts.append(el('dt', { textContent: k }), el('dd', { textContent: v }));
+    const fact = (k, v, wide) => facts.append(el('div', { className: wide ? 'wide' : '' }, el('dt', { textContent: k }), el('dd', { textContent: v })));
     if (mine) {
       fact('First found', formatDate(mine.observed_on));
-      if (mine.place_guess) fact('Where', mine.place_guess);
       fact('Times posted', sightings.total_results.toLocaleString());
+      if (mine.place_guess) fact('Where', mine.place_guess, true);
     }
     if (marked && !onSite?.confirmed) fact('Marked', formatDate(marked.date));
     fact('Sightings worldwide', species.seen ? species.seen.toLocaleString() : 'None yet');
     if (months) fact('Best months here', months);
 
     const actions = [];
-    if (!revealed) actions.push(button('Reveal what this is', () => { revealed = true; draw(); }, 'quiet'));
-    if (status === 'missing') actions.push(button('Mark as found (not confirmed)', mark('found')));
-    if (state.cheat && status !== 'confirmed') actions.push(button('Cheat: mark as confirmed', mark('cheat')));
-    if (marked && !onSite?.confirmed) actions.push(button('Remove my mark', mark(null), 'quiet'));
+    if (!revealed) actions.push(button('Reveal what this is', 'visibility', () => { revealed = true; draw(); }));
+    if (status === 'missing') actions.push(button('Mark as found (not confirmed)', 'add_a_photo', mark('found'), 'yellow'));
+    if (state.cheat && status !== 'confirmed') actions.push(button('Cheat: mark as confirmed', 'terminal', mark('cheat'), 'cheat'));
+    if (marked && !onSite?.confirmed) actions.push(button('Remove my mark', 'undo', mark(null)));
 
+    const statusChip = status === 'missing' ? ['help', 'Not found yet']
+      : cheated ? ['terminal', 'Confirmed by cheat'] : status === 'confirmed' ? ['check_circle', 'Confirmed']
+      : ['help', onSite ? 'Posted, not confirmed yet' : 'Found, not confirmed'];
     const summary = plainText(info?.wikipedia_summary);
-    const close = el('button', { type: 'button', className: 'close', textContent: '✕', ariaLabel: 'Close', onclick: () => dialog.close() });
+    const hadFocus = $('entry-screen').contains(document.activeElement);
+
+    $('entry-title').textContent = status === 'missing' ? 'No signal' : 'Scan match';
     dialog.className = revealed ? '' : 'locked';
-    dialog.replaceChildren(close, picture(species, photo), el('div', { className: 'entry-body' },
-      el('div', {},
-        el('span', { className: 'num', textContent: number(species) }),
-        el('h2', { id: 'entry-name', textContent: revealed ? species.name : '???' }),
-        revealed ? el('p', { className: 'sci', textContent: species.sci }) : null),
-      el('div', { className: 'chips' },
-        el('span', { className: 'chip', textContent: `${typeOf(species)[1]} ${typeOf(species)[0]}` }),
-        el('span', { className: 'chip', textContent: rarity(species) }),
-        species.extinct ? el('span', { className: 'chip', textContent: 'Extinct' }) : null,
-        el('span', { className: 'chip', textContent: status === 'missing' ? 'Not found yet'
-          : cheated ? 'Confirmed by cheat' : status === 'confirmed' ? 'Confirmed'
-          : onSite ? 'Posted, not confirmed yet' : 'Found, not confirmed' })),
-      facts,
-      problem ? el('p', { className: 'error', textContent: problem }) : null,
-      actions.length ? el('div', { className: 'actions' }, ...actions) : null,
-      revealed ? el('p', { textContent: summary || (info ? 'No entry text for this species yet.' : problem ? '' : 'Loading entry…') }) : null,
-      revealed ? el('a', { href: `https://www.inaturalist.org/taxa/${species.id}`, target: '_blank', rel: 'noopener', textContent: 'View on iNaturalist' }) : null,
-      revealed && photo?.credit ? el('p', { className: 'credit', textContent: 'Photo: ' + photo.credit }) : null,
-      revealed && summary ? el('p', { className: 'credit', textContent: 'Entry text: Wikipedia, CC BY-SA' }) : null));
+    $('entry-screen').replaceChildren(
+      el('div', { className: 'top' },
+        el('div', { className: 'finder' },
+          el('div', { className: 'split' }, el('span', { className: 'tag', textContent: revealed ? 'Target locked' : 'Signal unknown' })),
+          el('div', { className: 'frame' }, picture(species, photo))),
+        el('div', { className: 'identity' },
+          el('span', { className: 'num', textContent: number(species) }),
+          el('h2', { id: 'entry-name', textContent: revealed ? species.name : '???' }),
+          el('p', { className: 'sci', textContent: revealed ? species.sci : 'Unidentified species' }),
+          el('div', { className: 'chips' },
+            el('span', { className: 'chip', textContent: `${typeOf(species)[1]} ${typeOf(species)[0]}` }),
+            el('span', { className: 'chip' }, icon('stars'), rarity(species)),
+            species.extinct ? el('span', { className: 'chip', textContent: 'Extinct' }) : null,
+            el('span', { className: 'chip ' + status }, icon(statusChip[0]), el('span', { textContent: statusChip[1] }))))),
+      ...[
+        problem ? el('p', { className: 'hint error', textContent: problem }) : null,
+        actions.length ? el('div', { className: 'actions' }, ...actions) : null,
+        el('div', { className: 'panel' }, el('div', { className: 'panel-title' }, 'Field telemetry', icon('analytics')), facts),
+        revealed ? el('div', { className: 'notes' }, el('h3', { className: 'tag', textContent: 'Field notes' }),
+          el('p', { textContent: summary || (info ? 'No entry text for this species yet.' : problem ? '' : 'Loading entry…') })) : null,
+        revealed ? el('a', { className: 'btn blue', href: `https://www.inaturalist.org/taxa/${species.id}`, target: '_blank', rel: 'noopener' }, 'View on iNaturalist', icon('open_in_new')) : null,
+        revealed && photo?.credit ? el('p', { className: 'credit', textContent: 'Photo: ' + photo.credit }) : null,
+        revealed && summary ? el('p', { className: 'credit', textContent: 'Entry text: Wikipedia, CC BY-SA' }) : null,
+      ].filter(Boolean));
+    if (hadFocus) $('entry-close').focus({ preventScroll: true }); // the pressed button was just replaced
   };
 
-  draw();
+  const last = state.openId;
+  state.openId = species.id;
   state.redrawEntry = draw;
-  dialog.onclose = () => { state.redrawEntry = null; $('grid').querySelector(`[data-id="${species.id}"]`)?.focus(); };
-  dialog.showModal();
+  draw();
+  $('entry-screen').scrollTop = 0;
+  selectCard(last);
+  selectCard(species.id);
+  dialog.onclose = () => {
+    if (dialog.open) return; // only switching between layouts
+    state.redrawEntry = state.openId = null;
+    selectCard(species.id);
+    $('grid').querySelector(`[data-id="${species.id}"]`)?.focus();
+  };
+  showEntry();
 
   const update = (promise, apply) => promise.then(apply).catch(e => { problem = e.message; })
     .then(() => { if (run === entryRun && dialog.open) draw(); });
@@ -480,7 +520,7 @@ function openEntry(species, named) {
   }), d => {
     const top = Object.entries(d.results.month_of_year).filter(m => m[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
     months = top.map(([m]) => +m).sort((a, b) => a - b)
-      .map(m => new Date(2024, m - 1, 1).toLocaleDateString(undefined, { month: 'long' })).join(', ');
+      .map(m => new Date(2024, m - 1, 1).toLocaleDateString(undefined, { month: 'short' })).join(', ');
   });
 }
 
@@ -495,12 +535,30 @@ async function saveUser(user) {
   if (state.mode === 'account') await cloud.saveInat(user); else store.set('user', user);
 }
 
+// Switches what the left-hand screen shows. The device stays closed ("solo") until there's a dex to show.
+let dexScroll = 0;
+function show(screen) {
+  const scroller = wide.matches ? $('screen') : document.scrollingElement;
+  if (!$('dex').hidden && screen === 'setup') dexScroll = scroller.scrollTop;
+  const playing = screen === 'dex' || (screen === 'setup' && !!state.user);
+  $('welcome').hidden = screen !== 'welcome' && screen !== 'signin';
+  $('choices').hidden = screen !== 'welcome';
+  $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
+  $('setup').hidden = screen !== 'setup';
+  $('close-setup').hidden = screen !== 'setup' || !playing;
+  $('dex').hidden = $('open-setup').hidden = $('refresh').hidden = screen !== 'dex';
+  $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup' }[screen] || 'IRL Dex';
+  document.body.classList.toggle('solo', !playing);
+  if (!playing && $('entry').open) $('entry').close();
+  scroller.scrollTop = screen === 'dex' ? dexScroll : 0;
+}
+
 async function start() {
-  $('welcome').hidden = true;
   drawAccount();
   offerImport();
-  $('setup').hidden = !!state.user;
-  $('dex').hidden = $('open-setup').hidden = $('refresh').hidden = !state.user;
+  drawRegion();
+  dexScroll = 0;
+  show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
   loadTotal();
   if (!state.user.id) { // saved by an earlier version
@@ -537,8 +595,12 @@ function setRegion(region) {
   state.region = region;
   store.set('region', region);
   $('place-results').replaceChildren();
-  say('place-status', `Region: ${region ? region.name : 'whole world'}.` + (state.user ? '' : ' Now add your username above.'));
-  if (state.user) { $('setup').hidden = true; newList(); }
+  drawRegion();
+  if (state.user) { dexScroll = 0; show('dex'); newList(); }
+}
+
+function drawRegion() {
+  say('place-status', state.region ? `Listing species recorded in: ${state.region.name}.` : 'Listing the whole world. Pick a region to list only species recorded there.');
 }
 
 $('place-form').onsubmit = async e => {
@@ -572,16 +634,12 @@ $('anywhere').onclick = () => setRegion(null);
 function showWelcome(signingIn = false) {
   session++; userRun++; listRun++;
   cloud.close();
-  if ($('entry').open) $('entry').close();
   Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
   $('grid').replaceChildren();
   $('lens').classList.remove('busy');
   say('save-status', '');
-  for (const id of ['setup', 'dex', 'open-setup', 'refresh', 'delete-confirm']) $(id).hidden = true;
-  $('welcome').hidden = false;
-  $('choices').hidden = signingIn;
-  $('auth-form').hidden = !signingIn;
+  show(signingIn ? 'signin' : 'welcome');
 }
 
 function playAsGuest() {
@@ -593,7 +651,7 @@ function playAsGuest() {
 }
 
 function busyAuth(busy) {
-  for (const b of $('auth-form').querySelectorAll('button:not(#auth-back)')) b.disabled = busy;
+  for (const b of $('auth-form').querySelectorAll('button')) b.disabled = busy;
 }
 
 // Runs one sign-in step, then opens the account if that step produced a user.
@@ -697,9 +755,11 @@ if (!cloud.configured) { $('play-account').disabled = true; $('account-note').te
 $('google').hidden = location.protocol === 'file:'; // Google sign-in needs a real web address
 
 $('open-setup').onclick = () => {
-  $('setup').hidden = !$('setup').hidden;
-  if (!$('setup').hidden) { $('username').value = state.user.login; $('username').focus(); }
+  $('username').value = state.user.login;
+  drawRegion();
+  show('setup');
 };
+$('close-setup').onclick = () => show('dex');
 $('refresh').onclick = start;
 $('more').onclick = loadMore;
 $('tabs').onclick = e => {
@@ -707,7 +767,7 @@ $('tabs').onclick = e => {
   state.view = e.target.dataset.view;
   newList();
 };
-$('type').append(el('option', { value: '', textContent: 'All' }),
+$('type').append(el('option', { value: '', textContent: 'Type: All' }),
   ...Object.entries(TYPES).map(([value, [name]]) => el('option', { value, textContent: name })));
 $('type').onchange = e => { state.type = e.target.value; newList(); };
 $('sort').onchange = e => { state.sort = e.target.value; newList(); };
@@ -715,7 +775,6 @@ $('search-form').onsubmit = e => { e.preventDefault(); state.q = $('search').val
 $('search').oninput = e => { if (!e.target.value && state.q) { state.q = ''; newList(); } };
 $('cheat').checked = state.cheat;
 $('cheat').onchange = e => { state.cheat = e.target.checked; store.set('cheat', state.cheat); };
-$('entry').onclick = e => { if (e.target === $('entry')) $('entry').close(); };
 
 // People who used the app before accounts existed were guests.
 const lastMode = store.get('mode') || (store.get('user') ? 'guest' : null);
