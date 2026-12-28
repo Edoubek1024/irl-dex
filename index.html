@@ -94,7 +94,10 @@
               <p class="score"><strong id="found-count">…</strong> found</p>
               <p class="score good"><strong id="confirmed-count">…</strong> <span id="confirmed-label"></span></p>
             </div>
-            <div class="split hint"><span>of <b id="dex-total" class="tag">…</b> species</span><span id="trainer-name" class="tag"></span></div>
+            <div class="split hint"><span><b id="dex-percent" class="tag">…</b> of <b id="dex-total" class="tag">…</b> species</span><span id="trainer-name" class="tag"></span></div>
+            <p id="near-line" class="hint" hidden><b id="near-percent" class="tag"></b> of the <span id="near-size"></span> most common within 50 km</p>
+            <button type="button" id="near-ask" class="link" hidden>Show my progress within 50 km</button>
+            <p id="near-status" class="hint" role="status"></p>
             <p id="finds-status" class="hint" role="status"></p>
             <p id="save-status" class="hint" role="status"></p>
           </div>
@@ -115,11 +118,14 @@
           <div class="filters">
             <button type="button" id="open-region" aria-expanded="false" aria-controls="place-form"><span class="icon" aria-hidden="true">public</span><span id="region-name"></span></button>
             <select id="type" aria-label="Type"></select>
-            <select id="sort" aria-label="Sort">
-              <option value="seen">Sort: Most common</option>
-              <option value="name">Sort: A to Z</option>
-              <option value="number">Sort: Number</option>
-            </select>
+            <span class="sorter">
+              <select id="sort" aria-label="Sort">
+                <option value="seen">Sort: Rarity</option>
+                <option value="name">Sort: Name</option>
+                <option value="number">Sort: Number</option>
+              </select>
+              <button type="button" id="flip"><span class="icon" aria-hidden="true">arrow_forward</span></button>
+            </span>
           </div>
           <form id="place-form" class="panel" hidden>
             <h2 class="panel-title"><label for="place">Choose a region</label><span class="icon" aria-hidden="true">public</span></h2>

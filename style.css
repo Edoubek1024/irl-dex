@@ -122,6 +122,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .score strong { display: block; color: var(--glow); font: 700 28px/32px var(--pixel); letter-spacing: -.5px; }
 .score.good strong { color: var(--good); }
 .summary b { color: var(--glow); }
+#near-ask { text-align: left; }
 .summary .split > :last-child { overflow-wrap: anywhere; text-align: right; }
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--void); border: 1px solid var(--line); border-radius: 8px; }
 .tabs button { flex: 1 1 auto; min-height: 36px; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; line-height: 14px; }
@@ -137,7 +138,12 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform .12s; }
 .switch input:checked { background: var(--good); }
 .switch input:checked::after { transform: translateX(20px); background: var(--good-ink); }
-.filters select { flex: 1 1 130px; min-height: 36px; padding: 4px 8px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.sorter { display: flex; flex: 1 1 130px; gap: 6px; min-width: 0; }
+#flip { flex: none; width: 36px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; color: var(--glow); }
+#flip:hover { border-color: var(--lens); }
+#flip .icon { display: block; margin: auto; transform: rotate(-90deg); }
+#flip.down .icon { transform: rotate(90deg); }
+.filters select { flex: 1 1 130px; min-width: 0; min-height: 36px; padding: 4px 8px; background: var(--mid); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
 .card { content-visibility: auto; contain-intrinsic-size: auto 220px; position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; text-align: left; background: var(--mid); border: 1px solid var(--line); border-radius: 12px; }
 .card.unconfirmed { border-color: var(--warn); }

@@ -1,6 +1,6 @@
 # IRL Dex
 
-A field guide to every species on iNaturalist. Seek is the scanner; this app shows what you've found.
+A field guide to every species posted to iNaturalist. Seek is the scanner; this app shows what you've found.
 
 1. Open https://edoubek1024.github.io/irl-dex/, or open `index.html` from this folder. There is nothing to install.
 2. Continue as a guest or use an account, then enter an iNaturalist username or choose **Continue without iNaturalist**. You can link or unlink one later in Settings. Use **Region** above the list to turn the dex into a place's 100 most common species.
@@ -19,8 +19,11 @@ A field guide to every species on iNaturalist. Seek is the scanner; this app sho
 ## Good to know
 
 - Species numbers are iNaturalist's own ID numbers, so they have gaps.
-- "Most common" stops at 10,000 species because of an iNaturalist limit. "A to Z" and "Number" go through all of them.
-- iNaturalist can't sort by name, so "A to Z" uses the index in `az/`. It is a snapshot; `tools/build-az.js` explains how to refresh it.
+- The arrow beside the sort flips it: common or rare first, A to Z or Z to A, low or high numbers first.
+- Most common first stops at 10,000 species because of an iNaturalist limit. Sorting by name or number goes through all of them.
+- Species nobody has posted to iNaturalist aren't listed or counted.
+- The nearby percentage needs your location. It is rounded to about 11 km, saved in this browser, and sent only to iNaturalist.
+- iNaturalist can't sort by name, so sorting by name uses the index in `az/`. It is a snapshot; `tools/build-az.js` explains how to refresh it.
 - With a region set, every tab and search covers only the 100 species with the most Research Grade sightings there, whoever saw them. Picking a type gives the 100 most common of that type.
 - Guest marks are saved only in the browser you made them in. Clearing its site data deletes them.
 - Account marks are saved in Firestore and sync between devices. The browser keeps a copy so the dex opens right away; signing out removes it.

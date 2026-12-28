@@ -1,5 +1,6 @@
 // Builds az/*.bin, the A to Z order of every active species. iNaturalist's API can't sort by name.
-// Each file is a list of species ids (4 bytes each, little-endian) for one type, or "all".
+// Each .bin file is a list of species ids (4 bytes each, little-endian) for one type, or "all".
+// sizes.json says how many ids each one has, so the app can read them from the end.
 //
 // 1. Download https://www.inaturalist.org/taxa/inaturalist-taxonomy.dwca.zip (updated monthly).
 // 2. Unzip taxa.csv and VernacularNames-english.csv into a folder.
@@ -76,4 +77,5 @@ async function shownNames(ids) {
     fs.writeFileSync(path.join(out, name + '.bin'), file);
     console.log(name, list.length);
   }
+  fs.writeFileSync(path.join(out, 'sizes.json'), JSON.stringify(Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.length]))));
 })();

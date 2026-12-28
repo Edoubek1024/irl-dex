@@ -13,6 +13,8 @@ const TYPES = {
   Animalia: ['Other animal', '🦀', '85493,144128,47273,47534,47549,47491,48824,52319,68104,54960,126917,51508,51280,63142,124337,51836,122158,151829,48051,211191,68235,151831,151827,151826,151838,151832'],
   Chromista: ['Kelp & kin', '🌊', '48222'], Protozoa: ['Slime mold & kin', '🦠', '47686'],
 };
+// Asks observations/species_counts for species rather than groups, leaving out retired names.
+const POSTED = { hrank: 'species', taxon_is_active: true };
 const typeOf = s => TYPES[s.type] || ['Unknown type', '❔'];
 
 const $ = id => document.getElementById(id);
@@ -32,7 +34,7 @@ const state = {
   research: new Set(), // ids iNaturalist has confirmed (Research Grade)
   myPhotos: store.get('myPhotos') ?? true,
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
-  view: 'confirmed', type: '', sort: 'seen', q: '',
+  view: 'confirmed', type: '', sort: 'seen', flip: false, q: '',
   list: null, stale: false, // stale: marks changed in Settings since the list was drawn
 };
 let session = 0, userRun = 0, listRun = 0, entryRun = 0; // let late responses be ignored
@@ -267,33 +269,90 @@ async function loadFinds() {
   }
 }
 
+const foundIds = () => [...new Set([...(state.findsLoaded ? state.finds.keys() : state.known), ...Object.keys(state.marks).map(Number)])];
+
 function drawScore() {
   const ready = state.findsLoaded || state.known.size; // last visit's numbers show while the new ones load
-  const found = [...new Set([...(state.findsLoaded ? state.finds.keys() : state.known), ...Object.keys(state.marks).map(Number)])];
+  const found = foundIds();
   $('found-count').textContent = ready ? found.length.toLocaleString() : '…';
   $('confirmed-count').textContent = ready ? found.filter(id => statusOf(id) === 'confirmed').length.toLocaleString() : '…';
+  drawPercents();
 }
 
-async function loadTotal() {
-  const show = n => { $('dex-total').textContent = n.toLocaleString(); };
-  const saved = store.get('total');
-  if (saved) show(saved);
+// How many species have ever been posted, of one type or of all. iNaturalist can take 10 seconds to
+// count them, so the answer is kept for a day.
+const totals = store.get('totals') || {}; // type -> { count, day }
+const counting = new Set(); // types being asked about
+async function loadTotal(type = '') {
+  const day = new Date().toDateString();
+  if (totals[type]?.day === day || counting.has(type)) return;
+  counting.add(type);
   try {
-    const { total_results } = await api('/taxa', { rank: 'species', is_active: true, per_page: 1 });
-    store.set('total', total_results);
-    show(total_results);
+    const { total_results } = await api('/observations/species_counts', { ...POSTED, ...(type && { taxon_id: TYPES[type][2] }), per_page: 0 });
+    totals[type] = { count: total_results, day };
+    store.set('totals', totals);
+    drawPercents();
+    if (state.list && !state.list.loading) describeList();
   } catch { /* the last known total stays */ }
+  counting.delete(type);
+}
+
+function percent(part, whole) {
+  const p = part / whole * 100;
+  return (!part ? 0 : p < 10 ? +p.toPrecision(2) : part < whole ? Math.min(99, Math.round(p)) : 100) + '%';
+}
+
+function drawPercents() {
+  const ready = state.findsLoaded || state.known.size, total = totals['']?.count;
+  $('dex-total').textContent = total ? total.toLocaleString() : '…';
+  $('dex-percent').textContent = ready && total ? percent(foundIds().length, total) : '…';
+  $('near-line').hidden = !near;
+  $('near-ask').hidden = !!near || !navigator.geolocation;
+  if (!near) return;
+  $('near-percent').textContent = ready ? percent(near.ids.filter(id => statusOf(id) !== 'missing').length, near.ids.length) : '…';
+  $('near-size').textContent = near.ids.length;
+}
+
+// ---------- nearby ----------
+let near = store.get('near'); // { region, ids } once someone has shared their location
+function locate() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject();
+    // One decimal (about 11 km) is plenty for a 50 km region and avoids sending an exact position.
+    navigator.geolocation.getCurrentPosition(({ coords }) => resolve({
+      lat: +coords.latitude.toFixed(1), lng: +coords.longitude.toFixed(1), radius: 50, name: 'within 50 km of you',
+    }), reject, { timeout: 15000, maximumAge: 600000 });
+  });
+}
+
+async function setNear(region) {
+  const ids = (await regionTop(region, {})).map(s => s.id);
+  near = ids.length ? { region, ids } : null;
+  store.set('near', near);
+  drawPercents();
+}
+
+// Follows someone who moves, but never brings up the browser's location question by itself.
+async function refreshNear() {
+  if (!near) return;
+  const allowed = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+  const region = allowed?.state === 'granted' ? await locate().catch(() => near.region) : near.region;
+  await setNear(region).catch(() => { /* the saved list stays */ });
 }
 
 // ---------- sorting ----------
 // Keep in step with tools/build-az.js.
 const sortKey = name => name.normalize('NFD').replace(/[\p{M}\p{Lm}]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
 
-function sortSpecies(rows, sort) {
-  if (sort === 'number') return rows.sort((a, b) => a.id - b.id);
-  if (sort === 'seen') return rows.sort((a, b) => (b.local ?? b.seen) - (a.local ?? a.seen));
-  const keys = new Map(rows.map(s => [s, sortKey(s.name)]));
-  return rows.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : a.id - b.id);
+// Each sort's normal order, then its flipped one.
+const ORDERS = { seen: ['most common first', 'rarest first'], name: ['A to Z', 'Z to A'], number: ['lowest number first', 'highest number first'] };
+
+function sortSpecies(rows, sort, flip) {
+  const keys = sort === 'name' && new Map(rows.map(s => [s, sortKey(s.name)]));
+  rows.sort(sort === 'number' ? (a, b) => a.id - b.id
+    : sort === 'seen' ? (a, b) => (b.local ?? b.seen) - (a.local ?? a.seen)
+    : (a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : a.id - b.id);
+  return flip ? rows.reverse() : rows;
 }
 
 // Every species matching a search, or null if there are more than `most`.
@@ -321,22 +380,33 @@ function regionTop(region, taxonFilter) {
 
 // Reads one slice of the prebuilt A to Z index (see tools/build-az.js).
 const AZ = location.protocol === 'file:' ? 'https://edoubek1024.github.io/irl-dex/az/' : 'az/'; // pages opened as files can't read files
-async function alphabetical(name, from) {
-  const start = from * 4, end = start + PAGE * 4;
+let azSizes = null; // index -> number of ids
+async function alphabetical(name, from, flip) {
+  const failed = () => new Error("The A to Z list didn't load. Check your connection and try again.");
+  let start = from * 4, end = start + PAGE * 4;
+  if (flip) { // count back from the end of the file
+    azSizes ??= await fetch(AZ + 'sizes.json').then(res => res.json()).catch(() => null);
+    if (!azSizes) throw failed();
+    const length = azSizes[name] * 4;
+    if (start >= length) return [];
+    [start, end] = [Math.max(0, length - end), length - start];
+  }
   const res = await fetch(`${AZ}${name}.bin`, { headers: { Range: `bytes=${start}-${end - 1}` } }).catch(() => null);
-  if (res?.status === 416) return { ids: [], total: null }; // past the end
-  if (!res?.ok) throw new Error("The A to Z list didn't load. Check your connection and try again.");
+  if (res?.status === 416) return []; // past the end
+  if (!res?.ok) throw failed();
   const buffer = await res.arrayBuffer();
   const view = new DataView(res.status === 206 ? buffer : buffer.slice(start, end)); // some servers send the whole file
   const ids = Array.from({ length: Math.floor(view.byteLength / 4) }, (_, i) => view.getUint32(i * 4, true));
-  const size = res.status === 206 ? +res.headers.get('Content-Range')?.split('/')[1] : buffer.byteLength;
-  return { ids, total: size ? size / 4 : null };
+  return flip ? ids.reverse() : ids;
 }
 
 // ---------- listing species ----------
 // Each source returns the next batch: { species, total, done }.
+// Species nobody has posted aren't listed.
+const posted = taxa => taxa.map(slim).filter(s => s.seen);
+
 function makeSource() {
-  const { view, type, sort, q, region } = state;
+  const { view, type, sort, flip, q, region } = state;
   const taxonFilter = type ? { taxon_id: TYPES[type][2] } : {};
   const taxa = { rank: 'species', is_active: true, per_page: PAGE, ...taxonFilter };
 
@@ -352,14 +422,14 @@ function makeSource() {
     const top = await regionTop(region, taxonFilter);
     if (foundOnly) await needFinds();
     const species = top.filter(s => matches(s) && (!foundOnly || statusOf(s.id) === view));
-    return { species: sortSpecies(species, sort), total: top.length, done: true };
+    return { species: sortSpecies(species, sort, flip), total: top.length, done: true };
   };
 
   if (foundOnly) {
     let from = 0, rows;
     return async () => {
       await needFinds();
-      rows ??= sortSpecies(foundSpecies(view).filter(s => (!type || s.type === type) && matches(s)), sort);
+      rows ??= sortSpecies(foundSpecies(view).filter(s => (!type || s.type === type) && matches(s)), sort, flip);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
     };
@@ -368,7 +438,7 @@ function makeSource() {
   if (/^\d+$/.test(q)) return async () => {
     try {
       const { results } = await api('/taxa/' + q);
-      const species = results.filter(t => t.rank === 'species').map(slim);
+      const species = posted(results.filter(t => t.rank === 'species'));
       return { species, total: species.length, done: true };
     } catch (e) {
       if ([404, 422].includes(e.status)) return { species: [], total: 0, done: true };
@@ -376,50 +446,56 @@ function makeSource() {
     }
   };
 
-  let page = 0, cursor = 0, total = null;
+  let page = 0, cursor = 0;
 
   // iNaturalist can't sort searches, so when there are few enough results, load them all and sort here.
-  if (q && sort !== 'seen') {
+  if (q && (sort !== 'seen' || flip)) {
     let rows, from = 0;
     return async () => {
       rows ??= await everything({ size: 200, most: 1000, get: page => api('/taxa', { ...taxa, q, per_page: 200, page }) });
       if (!rows) return { species: [], total: 0, done: true, tooMany: true };
-      if (!from) sortSpecies(rows, sort);
+      if (!from) sortSpecies(rows, sort, flip);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
     };
   }
 
   if (q) return async () => {
-    const data = await api('/taxa', { ...taxa, q, page: page + 1 });
+    const data = await api('/taxa', { ...taxa, q, order_by: 'observations_count', order: 'desc', page: page + 1 });
     page++;
-    return { species: data.results.map(slim), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results || page >= MAX_PAGE };
+    const species = posted(data.results);
+    return { species, total: null, done: species.length < data.results.length || data.results.length < PAGE || page >= MAX_PAGE };
   };
 
+  const total = () => totals[type]?.count;
   if (sort === 'name') return async () => {
-    const batch = await alphabetical(type || 'all', page * PAGE);
-    if (batch.ids.length) {
-      // The index is in order of English names, so show those.
-      const { results } = await api('/taxa', { rank: 'species', is_active: true, per_page: PAGE, locale: 'en', taxon_id: batch.ids.join(',') });
-      const found = new Map(results.map(t => [t.id, slim(t)]));
-      batch.species = batch.ids.map(id => found.get(id)).filter(Boolean);
-    }
+    const ids = await alphabetical(type || 'all', page * PAGE, flip);
     page++;
-    return { species: batch.species || [], total: batch.total, done: batch.ids.length < PAGE };
+    if (!ids.length) return { species: [], total, done: true };
+    // The index is in order of English names, so show those.
+    const { results } = await api('/taxa', { rank: 'species', is_active: true, per_page: PAGE, locale: 'en', taxon_id: ids.join(',') });
+    const found = new Map(posted(results).map(s => [s.id, s]));
+    return { species: ids.map(id => found.get(id)).filter(Boolean), total, done: ids.length < PAGE };
   };
 
   if (sort === 'number') return async () => {
-    const data = await api('/taxa', { ...taxa, order_by: 'id', order: 'asc', id_above: cursor });
-    total ??= data.total_results; // later totals only count what's left
+    const data = await api('/taxa', { ...taxa, order_by: 'id', order: flip ? 'desc' : 'asc', ...(cursor && { [flip ? 'id_below' : 'id_above']: cursor }) });
     cursor = data.results.at(-1)?.id;
-    return { species: data.results.map(slim), total, done: data.results.length < PAGE };
+    return { species: posted(data.results), total, done: data.results.length < PAGE };
+  };
+
+  // The plain list would start with everything nobody has posted, so ask for the least posted species.
+  if (flip) return async () => {
+    const data = await api('/observations/species_counts', { ...POSTED, ...taxonFilter, order: 'asc', per_page: PAGE, page: page + 1 });
+    page++;
+    return { species: posted(data.results.map(r => r.taxon)), total, done: data.results.length < PAGE };
   };
 
   return async () => {
     const data = await api('/taxa', { ...taxa, order_by: 'observations_count', order: 'desc', page: page + 1 });
     page++;
-    const end = !data.results.length || page * PAGE >= data.total_results;
-    return { species: data.results.map(slim), total: data.total_results, done: end || page >= MAX_PAGE, capped: !end && page >= MAX_PAGE };
+    const species = posted(data.results), end = species.length < data.results.length || data.results.length < PAGE;
+    return { species, total, done: end || page >= MAX_PAGE, capped: !end && page >= MAX_PAGE };
   };
 }
 
@@ -427,22 +503,26 @@ function newList() {
   state.list = { next: makeSource(), rows: [], total: null, done: false, capped: false, q: state.q, view: state.view };
   // The opening list barely changes, so show last visit's copy until the new one arrives.
   const saved = store.get('opening');
-  const { view, type, sort, q, region } = state;
-  state.list.opening = view === 'confirmed' && sort === 'seen' && !type && !q && JSON.stringify(['research', state.uid, state.user.login, region]);
+  const { view, type, sort, flip, q, region } = state;
+  state.list.opening = view === 'confirmed' && sort === 'seen' && !flip && !type && !q && JSON.stringify(['research', state.uid, state.user.login, region]);
   $('grid').replaceChildren(...(saved?.key && saved.key === state.list.opening ? saved.rows : []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
   state.stale = false;
+  if ((view === 'all' || view === 'missing') && !q && !region) loadTotal(type);
   return loadMore();
 }
 
 const visible = (list, rows) => list.view === 'missing' ? rows.filter(s => statusOf(s.id) === 'missing') : rows;
 
+// iNaturalist takes a while to work this list out.
+const rarestOfAll = () => state.flip && state.sort === 'seen' && !state.q && !state.region && ['all', 'missing'].includes(state.view);
+
 async function loadMore() {
   const run = ++listRun;
   const { list } = state;
-  $('more').disabled = true;
-  say('status', 'Loading species…');
+  $('more').disabled = list.loading = true;
+  say('status', rarestOfAll() ? 'Loading the rarest species… This can take 10 seconds or so.' : 'Loading species…');
   const added = [];
   try {
     if (list.view === 'missing') await state.findsReady;
@@ -466,7 +546,7 @@ async function loadMore() {
   for (const s of added) if (s.swap && swapped.has(s.id)) { s.swap = false; s.photo = swapped.get(s.id); }
   if (opening) redrawAll(); else $('grid').append(...visible(list, added).map(s => card(s)));
   $('more').hidden = list.done;
-  $('more').disabled = false;
+  $('more').disabled = list.loading = false; // stays true after an error, so its message isn't replaced
   describeList();
   loadMyPhotos(added);
   const bare = added.filter(s => s.swap);
@@ -478,12 +558,13 @@ async function loadMore() {
 function describeList() {
   const { list, region } = state, linked = state.user.login;
   const shown = $('grid').childElementCount;
-  if (list.tooMany) return say('status', 'Too many species to sort here. Type more of the name, or sort by most common.');
+  if (list.tooMany) return say('status', 'Too many species to sort here. Type more of the name, or sort by rarity with the most common first.');
+  const order = state.sort === 'seen' && !state.flip ? '' : ', ' + ORDERS[state.sort][+state.flip];
   if (region && list.total) {
     // “within 50 km of you” reads on its own.
     const place = (region.placeId ? 'in ' : '') + region.name + (state.type ? ` (${TYPES[state.type][0]})` : '');
     const top = list.total < REGION_SIZE ? `${list.total} species recorded ${place}` : `${list.total} most common species ${place}`;
-    if (shown) return say('status', shown === list.total ? `Showing the ${top}.` : `Showing ${shown} of the ${top}.`);
+    if (shown) return say('status', (shown === list.total ? `Showing the ${top}` : `Showing ${shown} of the ${top}`) + order + '.');
     if (list.q) return say('status', `No match for “${list.q}” in the ${top}. To search every species, set the region to the whole world.`);
   }
   if (!shown) {
@@ -494,8 +575,9 @@ function describeList() {
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
       : 'No species here.');
   }
-  const total = list.total != null && list.view !== 'missing' ? ` of ${list.total.toLocaleString()}` : '';
-  say('status', `Showing ${shown.toLocaleString()}${total} species.` +
+  const size = typeof list.total === 'function' ? list.total() : list.total; // the whole world's total can arrive late
+  const total = size != null && list.view !== 'missing' ? ` of ${Math.max(size, shown).toLocaleString()}` : '';
+  say('status', `Showing ${shown.toLocaleString()}${total} species${order}.` +
     (list.capped ? ' iNaturalist stops this list at 10,000. Pick a type, search, or change the sort to reach the rest.' : ''));
 }
 
@@ -762,6 +844,7 @@ async function start() {
   show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
   loadTotal();
+  refreshNear();
   if (state.user.login && !state.user.id) { // saved by an earlier version
     try { state.user = await findUser(state.user.login); await saveUser(state.user); }
     catch (e) { return say('finds-status', e.message, true); }
@@ -842,14 +925,22 @@ $('place-form').onsubmit = async e => {
   } catch (err) { say('place-status', err.message, true); }
 };
 
-$('near-me').onclick = () => {
-  const fail = () => say('place-status', "Couldn't get your location. Search for a place instead.", true);
-  if (!navigator.geolocation) return fail();
+$('near-me').onclick = async () => {
   say('place-status', 'Finding you…');
-  // One decimal (about 11 km) is plenty for a 50 km region and avoids sending an exact position.
-  navigator.geolocation.getCurrentPosition(({ coords }) => setRegion({
-    lat: +coords.latitude.toFixed(1), lng: +coords.longitude.toFixed(1), radius: 50, name: 'within 50 km of you',
-  }), fail, { timeout: 15000 });
+  const region = await locate().catch(() => null);
+  if (!region) return say('place-status', "Couldn't get your location. Search for a place instead.", true);
+  setRegion(region);
+  setNear(region).catch(() => { /* the list itself shows what went wrong */ });
+};
+$('near-ask').onclick = async () => {
+  $('near-ask').disabled = true;
+  say('near-status', 'Finding you…');
+  try {
+    const region = await locate().catch(() => { throw new Error("Couldn't get your location. Check that your browser allows it for this site."); });
+    await setNear(region);
+    say('near-status', near ? '' : 'Nothing has been recorded within 50 km of you.');
+  } catch (e) { say('near-status', e.message, true); }
+  finally { $('near-ask').disabled = false; }
 };
 $('anywhere').onclick = () => setRegion(null);
 
@@ -904,8 +995,8 @@ $('cheat-form').onsubmit = async e => {
     await state.findsReady; // so the buttons match what's already confirmed
     const { results, total_results } = await api('/taxa', { q, rank: 'species,hybrid', is_active: true, per_page: 20 }); // finds can include hybrids
     if (run !== cheatRun) return;
-    cheatRows = results.map(slim);
-    say('cheat-status', !results.length ? `No species match “${q}”.`
+    cheatRows = posted(results);
+    say('cheat-status', !cheatRows.length ? `No species match “${q}”.`
       : total_results > results.length ? `Showing the first ${results.length} of ${total_results.toLocaleString()}. Type more of the name to narrow it down.` : '');
     drawCheat();
     await fillPhotos(cheatRows).catch(() => { /* type icons stand in */ });
@@ -1122,7 +1213,15 @@ $('tabs').onclick = e => {
 $('type').append(el('option', { value: '', textContent: 'Type: All' }),
   ...Object.entries(TYPES).map(([value, [name]]) => el('option', { value, textContent: name })));
 $('type').onchange = e => { state.type = e.target.value; newList(); };
-$('sort').onchange = e => { state.sort = e.target.value; newList(); };
+function drawFlip() {
+  const { sort, flip } = state;
+  $('flip').classList.toggle('down', flip);
+  $('flip').title = ORDERS[sort][+flip][0].toUpperCase() + ORDERS[sort][+flip].slice(1);
+  $('flip').setAttribute('aria-label', `Order: ${ORDERS[sort][+flip]}. Change to ${ORDERS[sort][+!flip]}`);
+}
+drawFlip();
+$('sort').onchange = e => { state.sort = e.target.value; drawFlip(); newList(); };
+$('flip').onclick = () => { state.flip = !state.flip; drawFlip(); newList(); };
 $('search-form').onsubmit = e => { e.preventDefault(); state.q = $('search').value.trim(); newList(); };
 $('search').oninput = e => { if (!e.target.value && state.q) { state.q = ''; newList(); } };
 
