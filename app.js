@@ -22,12 +22,13 @@ const store = {
 
 const state = {
   mode: null,         // 'guest' or 'account', once chosen
-  uid: '', email: '', user: null, region: store.get('region'), cheat: !!store.get('cheat'),
-  finds: new Map(),   // on iNaturalist: id -> { species, confirmed }
+  uid: '', email: '', user: null, region: store.get('region'),
+  finds: new Map(),   // posted to iNaturalist: id -> species
   marks: {},          // made here: id -> { kind: 'found' | 'cheat', date, species }
+  known: new Set(),   // ids posted as of the last visit, used until finds has loaded
   fresh: new Set(), findsLoaded: false, redrawEntry: null, openId: null, findsReady: Promise.resolve(),
   view: 'all', type: '', sort: 'seen', q: '',
-  list: null,
+  list: null, stale: false, // stale: marks changed in Settings since the list was drawn
 };
 let session = 0, userRun = 0, listRun = 0, entryRun = 0; // let late responses be ignored
 
@@ -79,7 +80,9 @@ function slim(taxon) {
 }
 
 // Swaps default photos that lack an open license for another photo that has one.
+const swapped = new Map(store.get('photos')); // remembered, so repeat visits don't look them up again
 async function fillPhotos(species) {
+  for (const s of species) if (s.swap && swapped.has(s.id)) { s.swap = false; s.photo = swapped.get(s.id); }
   const bare = species.filter(s => s.swap);
   for (let i = 0; i < bare.length; i += 30) { // the API takes 30 ids at a time
     const { results } = await api('/taxa/' + bare.slice(i, i + 30).map(s => s.id).join(','));
@@ -88,8 +91,10 @@ async function fillPhotos(species) {
       if (!match) continue;
       match.swap = false;
       match.photo = openPhoto(taxon.taxon_photos?.map(p => p.photo).find(p => p.license_code));
+      swapped.set(match.id, match.photo);
     }
   }
+  if (bare.length) store.set('photos', [...swapped].slice(-1000));
 }
 
 // Lets "kakapo" match "Kākāpō".
@@ -97,16 +102,17 @@ const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const regionParams = r => r.placeId ? { place_id: r.placeId } : { lat: r.lat, lng: r.lng, radius: r.radius };
 
 // ---------- status ----------
-// iNaturalist confirmation wins, then a cheat, then anything found but unproven.
+// Anything posted to iNaturalist is confirmed, and so is anything cheated in Settings.
+// Unconfirmed means marked as found here without being on iNaturalist.
+const isPosted = id => state.findsLoaded ? state.finds.has(id) : state.known.has(id);
 function statusOf(id) {
-  if (state.finds.get(id)?.confirmed) return 'confirmed';
-  if (state.marks[id]?.kind === 'cheat') return 'confirmed';
-  return state.finds.has(id) || state.marks[id] ? 'unconfirmed' : 'missing';
+  if (isPosted(id) || state.marks[id]?.kind === 'cheat') return 'confirmed';
+  return state.marks[id] ? 'unconfirmed' : 'missing';
 }
 
 function foundSpecies(status) {
   const all = new Map(Object.values(state.marks).map(m => [m.species.id, m.species]));
-  for (const [id, f] of state.finds) all.set(id, f.species);
+  for (const [id, species] of state.finds) all.set(id, species);
   return [...all.values()].filter(s => statusOf(s.id) === status);
 }
 
@@ -117,7 +123,9 @@ function setMark(species, kind) {
   if (state.mode === 'account') {
     // If the save is refused, Firestore sends the old marks back through receiveMarks.
     say('save-status', '');
-    cloud.saveMark(species.id, mark).catch(e => say('save-status', "That mark didn't save. " + e.message, true));
+    cloud.saveMark(species.id, mark).catch(e => {
+      for (const id of ['save-status', 'cheat-status']) say(id, "That mark didn't save. " + e.message, true);
+    });
   } else if (!store.set('marks:' + state.user.login, next)) throw new Error("Couldn't save. This browser's storage is full or turned off.");
   state.marks = next;
 }
@@ -133,11 +141,12 @@ function receiveMarks(marks, saving) {
   drawScore();
   for (const id of changed) redrawCard((marks[id] || old[id]).species);
   state.redrawEntry?.();
+  drawCheat();
 }
 
 // ---------- loading finds ----------
-async function allFinds(params, run, progress) {
-  const get = page => api('/observations/species_counts', { user_login: state.user.login, hrank: 'species', per_page: 500, page, ...params });
+async function allFinds(run, progress) {
+  const get = page => api('/observations/species_counts', { user_login: state.user.login, hrank: 'species', per_page: 500, page });
   const first = await get(1);
   const species = first.results.map(r => slim(r.taxon));
   const pages = Math.ceil(first.total_results / 500);
@@ -159,9 +168,11 @@ async function loadFinds() {
   const { login } = state.user;
   state.finds = new Map(); state.fresh = new Set();
   state.findsLoaded = false;
+  const before = store.get('posted:' + login);
+  state.known = new Set(before);
   if (state.mode === 'guest') state.marks = store.get('marks:' + login) || {};
   $('trainer-name').textContent = login;
-  $('confirmed-count').textContent = $('unconfirmed-count').textContent = '…';
+  drawScore();
   say('finds-status', 'Loading your finds…');
   $('lens').classList.add('busy');
   $('refresh').disabled = true;
@@ -171,20 +182,17 @@ async function loadFinds() {
     if (run === userRun) say('finds-status', `Loading your finds… ${loaded.toLocaleString()} of ${expected.toLocaleString()}`);
   };
   try {
-    const [confirmed, other] = await Promise.all([
-      allFinds({ quality_grade: 'research' }, run, progress), allFinds({ quality_grade: 'needs_id,casual' }, run, progress)]);
+    const posted = await allFinds(run, progress);
     if (run !== userRun) return;
-    for (const species of other) state.finds.set(species.id, { species, confirmed: false });
-    for (const species of confirmed) state.finds.set(species.id, { species, confirmed: true });
-    const before = store.get('posted:' + login);
-    if (before) { const old = new Set(before); state.fresh = new Set([...state.finds.keys()].filter(id => !old.has(id))); }
+    for (const species of posted) state.finds.set(species.id, species);
+    if (before) state.fresh = new Set([...state.finds.keys()].filter(id => !state.known.has(id)));
     store.set('posted:' + login, [...state.finds.keys()]);
     say('finds-status', state.fresh.size ? `${state.fresh.size.toLocaleString()} new since your last visit!` : '');
     state.findsLoaded = true;
     drawScore();
   } catch (e) {
     if (run !== userRun) return;
-    $('confirmed-count').textContent = $('unconfirmed-count').textContent = '–';
+    if (!state.known.size) $('confirmed-count').textContent = $('unconfirmed-count').textContent = '–';
     say('finds-status', "Your iNaturalist finds didn't load. " + e.message, true);
   } finally {
     if (run === userRun) { $('lens').classList.remove('busy'); $('refresh').disabled = false; }
@@ -192,9 +200,12 @@ async function loadFinds() {
 }
 
 function drawScore() {
-  if (!state.findsLoaded) return;
-  $('confirmed-count').textContent = foundSpecies('confirmed').length.toLocaleString();
-  $('unconfirmed-count').textContent = foundSpecies('unconfirmed').length.toLocaleString();
+  const ready = state.findsLoaded || state.known.size; // last visit's numbers show while the new ones load
+  const marked = Object.keys(state.marks).map(Number).filter(id => !isPosted(id));
+  const cheated = marked.filter(id => state.marks[id].kind === 'cheat').length;
+  const posted = state.findsLoaded ? state.finds.size : state.known.size;
+  $('confirmed-count').textContent = ready ? (posted + cheated).toLocaleString() : '…';
+  $('unconfirmed-count').textContent = ready ? (marked.length - cheated).toLocaleString() : '…';
 }
 
 async function loadTotal() {
@@ -206,6 +217,50 @@ async function loadTotal() {
     store.set('total', total_results);
     show(total_results);
   } catch { /* the last known total stays */ }
+}
+
+// ---------- sorting ----------
+// Keep in step with tools/build-az.js.
+const sortKey = name => name.normalize('NFD').replace(/[\p{M}\p{Lm}]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+
+function sortSpecies(rows, sort) {
+  if (sort === 'number') return rows.sort((a, b) => a.id - b.id);
+  if (sort === 'seen') return rows.sort((a, b) => b.seen - a.seen);
+  const keys = new Map(rows.map(s => [s, sortKey(s.name)]));
+  return rows.sort((a, b) => keys.get(a) < keys.get(b) ? -1 : keys.get(a) > keys.get(b) ? 1 : a.id - b.id);
+}
+
+// Every result of a query, or null if there are more than `most`.
+async function everything({ size, most, get }) {
+  const first = await get(1);
+  if (first.total_results > most) return null;
+  const pages = Array.from({ length: Math.max(0, Math.ceil(first.total_results / size) - 1) }, (_, i) => i + 2);
+  const results = [...first.results];
+  while (pages.length) for (const data of await Promise.all(pages.splice(0, 3).map(get))) results.push(...data.results);
+  return [...new Map(results.map(r => slim(r.taxon || r)).map(s => [s.id, s])).values()];
+}
+
+async function onlyInRegion(rows, inRegion) {
+  const local = new Set();
+  for (let i = 0; i < rows.length; i += 200) {
+    const { results } = await inRegion({ per_page: 200, taxon_id: rows.slice(i, i + 200).map(s => s.id).join(',') });
+    for (const r of results) local.add(r.taxon.id);
+  }
+  return rows.filter(s => local.has(s.id));
+}
+
+// Reads one slice of the prebuilt A to Z index (see tools/build-az.js).
+const AZ = location.protocol === 'file:' ? 'https://edoubek1024.github.io/irl-dex/az/' : 'az/'; // pages opened as files can't read files
+async function alphabetical(name, from) {
+  const start = from * 4, end = start + PAGE * 4;
+  const res = await fetch(`${AZ}${name}.bin`, { headers: { Range: `bytes=${start}-${end - 1}` } }).catch(() => null);
+  if (res?.status === 416) return { ids: [], total: null }; // past the end
+  if (!res?.ok) throw new Error("The A to Z list didn't load. Check your connection and try again.");
+  const buffer = await res.arrayBuffer();
+  const view = new DataView(res.status === 206 ? buffer : buffer.slice(start, end)); // some servers send the whole file
+  const ids = Array.from({ length: Math.floor(view.byteLength / 4) }, (_, i) => view.getUint32(i * 4, true));
+  const size = res.status === 206 ? +res.headers.get('Content-Range')?.split('/')[1] : buffer.byteLength;
+  return { ids, total: size ? size / 4 : null };
 }
 
 // ---------- listing species ----------
@@ -220,9 +275,8 @@ function makeSource() {
     return async () => {
       await state.findsReady;
       const text = fold(q);
-      rows ??= foundSpecies(view)
-        .filter(s => (!type || s.type === type) && (!q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text)))
-        .sort(sort === 'number' ? (a, b) => a.id - b.id : (a, b) => b.seen - a.seen);
+      rows ??= sortSpecies(foundSpecies(view)
+        .filter(s => (!type || s.type === type) && (!q || String(s.id) === q || fold(`${s.name} ${s.sci}`).includes(text))), sort);
       const species = rows.slice(from, from += PAGE);
       return { species, total: rows.length, done: from >= rows.length };
     };
@@ -243,6 +297,21 @@ function makeSource() {
   const inRegion = params => api('/observations/species_counts', {
     ...regionParams(region), quality_grade: 'research', hrank: 'species', per_page: PAGE, ...params });
 
+  // iNaturalist can't sort these, so when they're few enough, load them all and sort here.
+  if ((q || region) && sort !== 'seen') {
+    let rows, from = 0;
+    return async () => {
+      rows ??= await everything(q
+        ? { size: 200, most: 1000, get: page => api('/taxa', { ...taxa, q, per_page: 200, page }) }
+        : { size: 500, most: 5000, get: page => inRegion({ ...taxonFilter, per_page: 500, page }) });
+      if (!rows) return { species: [], total: 0, done: true, tooMany: true };
+      if (q && region && !from) rows = await onlyInRegion(rows, inRegion);
+      if (!from) sortSpecies(rows, sort);
+      const species = rows.slice(from, from += PAGE);
+      return { species, total: rows.length, done: from >= rows.length };
+    };
+  }
+
   if (q) return async () => {
     const data = await api('/taxa', { ...taxa, q, page: page + 1 });
     let local = null;
@@ -257,6 +326,18 @@ function makeSource() {
     const data = await inRegion({ ...taxonFilter, page: page + 1, ...(view === 'missing' && { unobserved_by_user_id: user.id }) });
     page++;
     return { species: data.results.map(r => slim(r.taxon)), total: data.total_results, done: !data.results.length || page * PAGE >= data.total_results };
+  };
+
+  if (sort === 'name') return async () => {
+    const batch = await alphabetical(type || 'all', page * PAGE);
+    if (batch.ids.length) {
+      // The index is in order of English names, so show those.
+      const { results } = await api('/taxa', { rank: 'species', is_active: true, per_page: PAGE, locale: 'en', taxon_id: batch.ids.join(',') });
+      const found = new Map(results.map(t => [t.id, slim(t)]));
+      batch.species = batch.ids.map(id => found.get(id)).filter(Boolean);
+    }
+    page++;
+    return { species: batch.species || [], total: batch.total, done: batch.ids.length < PAGE };
   };
 
   if (sort === 'number') return async () => {
@@ -276,12 +357,13 @@ function makeSource() {
 
 function newList() {
   state.list = { next: makeSource(), rows: [], total: null, done: false, capped: false, q: state.q, view: state.view };
-  $('grid').replaceChildren();
+  // The opening list barely changes, so show last visit's copy until the new one arrives.
+  const { view, type, sort, q, region } = state;
+  state.list.opening = view === 'all' && sort === 'seen' && !type && !q && !region;
+  $('grid').replaceChildren(...(state.list.opening && store.get('opening') || []).map(s => card(s)));
   $('more').hidden = true;
   for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.view === state.view);
-  const foundView = state.view === 'confirmed' || state.view === 'unconfirmed';
-  // Region and name searches come back in iNaturalist's own order.
-  $('sort').disabled = !foundView && !!(state.region || state.q);
+  state.stale = false;
   return loadMore();
 }
 
@@ -299,24 +381,27 @@ async function loadMore() {
     for (let tries = 0; tries < 5 && !list.done && visible(list, added).length < PAGE / 4; tries++) {
       const batch = await list.next();
       if (run !== listRun) return;
-      Object.assign(list, { total: batch.total, done: batch.done, capped: !!batch.capped });
+      Object.assign(list, { total: batch.total, done: batch.done, capped: !!batch.capped, tooMany: !!batch.tooMany });
       added.push(...batch.species);
       list.rows.push(...batch.species);
     }
   } catch (e) {
     if (run !== listRun) return;
-    $('grid').append(...visible(list, added).map(card));
+    $('grid').append(...visible(list, added).map(s => card(s)));
     $('more').hidden = list.done;
     $('more').disabled = false;
     return say('status', e.message, true);
   }
-  $('grid').append(...visible(list, added).map(card));
+  const opening = list.opening && list.rows.length === added.length;
+  for (const s of added) if (s.swap && swapped.has(s.id)) { s.swap = false; s.photo = swapped.get(s.id); }
+  if (opening) redrawAll(); else $('grid').append(...visible(list, added).map(s => card(s)));
   $('more').hidden = list.done;
   $('more').disabled = false;
   describeList();
   const bare = added.filter(s => s.swap);
   try { await fillPhotos(bare); } catch { return; /* type icons stand in */ }
   for (const species of bare) if (species.photo) redrawCard(species);
+  if (opening) store.set('opening', added);
 }
 
 function describeList() {
@@ -324,49 +409,59 @@ function describeList() {
   const shown = $('grid').childElementCount;
   const foundView = list.view === 'confirmed' || list.view === 'unconfirmed';
   const where = !region ? '' : foundView ? ' from anywhere in the world' : ` recorded in: ${region.name}`;
+  if (list.tooMany) return say('status', `Too many species to sort here. ${list.q ? 'Type more of the name' : 'Pick a type or a smaller region'}, or sort by most seen.`);
   if (!shown) {
     return say('status', !list.done ? "Everything so far is already found. Press “Show more” to keep looking."
       : list.q ? `No species here match “${list.q}”.`
       : list.view === 'confirmed' ? 'Nothing confirmed yet.'
-      : list.view === 'unconfirmed' ? 'Nothing waiting for confirmation.'
+      : list.view === 'unconfirmed' ? 'Nothing here. Species you mark as found without posting them to iNaturalist show up here.'
       : list.view === 'missing' ? 'Nothing missing here. You found them all!'
       : 'No species here.');
   }
   const total = list.total != null && list.view !== 'missing' ? ` of ${list.total.toLocaleString()}` : '';
   say('status', `Showing ${shown.toLocaleString()}${total} species${where}.` +
-    (list.capped ? ' iNaturalist stops this list at 10,000. Pick a type, search, or sort by number to reach the rest.' : ''));
+    (list.capped ? ' iNaturalist stops this list at 10,000. Pick a type, search, or change the sort to reach the rest.' : ''));
 }
 
 // ---------- cards ----------
 const number = species => 'No. ' + species.id;
 
-function picture(species, photo = species.photo) {
+// iNaturalist's photo sizes: square 75px, small 240px, medium 500px.
+const sized = (photo, size) => photo?.url?.replace('/medium.', `/${size}.`);
+
+// Pass the picture being replaced as `old` to keep it when nothing changed, so it doesn't flicker.
+function picture(species, photo, size, old) {
+  const url = sized(photo, size);
+  if (url && old?.dataset.url === url) return old;
   const box = el('span', { className: 'pic' });
+  if (url) box.dataset.url = url;
   const glyph = () => el('span', { className: 'glyph', textContent: typeOf(species)[1] });
-  if (photo?.url) {
-    const img = el('img', { alt: '', loading: 'lazy', src: photo.url });
+  if (url) {
+    const img = el('img', { alt: '', loading: 'lazy', decoding: 'async', src: url });
+    // The card's copy is already downloaded, so it fills the frame until the big one arrives.
+    if (size === 'medium') box.style.backgroundImage = `url("${sized(photo, 'small')}")`;
     img.onerror = () => img.replaceWith(glyph());
     box.append(img);
   } else box.append(glyph());
   return box;
 }
 
-function card(species) {
+function card(species, old) {
   const status = statusOf(species.id);
   const missing = status === 'missing';
-  const named = !missing || !!state.list.q; // searching for a name already gives it away
   const isNew = state.fresh.has(species.id);
   const classes = ['card', missing && 'locked', status === 'unconfirmed' && 'unconfirmed', isNew && 'fresh', state.openId === species.id && 'selected'];
   const node = el('button', { type: 'button', className: classes.filter(Boolean).join(' ') },
-    picture(species),
+    // Missing species are blurred, so the tiniest photo will do.
+    picture(species, species.photo, missing ? 'square' : 'small', old?.querySelector('.pic')),
     el('span', { className: 'card-text' },
       el('span', { className: 'num', textContent: number(species) }),
-      el('span', { className: 'card-name', textContent: named ? species.name : '???' })),
+      el('span', { className: 'card-name', textContent: species.name })),
     el('span', { className: 'badges' },
       isNew ? el('span', { className: 'badge new', textContent: 'New' }) : null,
       status === 'unconfirmed' ? el('span', { className: 'badge', textContent: 'Unconfirmed' }) : null));
   node.dataset.id = species.id;
-  node.onclick = () => openEntry(species, named);
+  node.onclick = () => openEntry(species);
   return node;
 }
 
@@ -374,13 +469,14 @@ function redrawCard(species) {
   const old = $('grid').querySelector(`[data-id="${species.id}"]`);
   if (!old) return;
   const focused = old === document.activeElement;
-  const fresh = card(species);
+  const fresh = card(species, old);
   old.replaceWith(fresh);
   if (focused) fresh.focus();
 }
 
 function redrawAll() {
-  $('grid').replaceChildren(...visible(state.list, state.list.rows).map(card));
+  const old = new Map([...$('grid').children].map(node => [node.dataset.id, node]));
+  $('grid').replaceChildren(...visible(state.list, state.list.rows).map(s => card(s, old.get(String(s.id)))));
 }
 
 // ---------- entry ----------
@@ -414,12 +510,12 @@ function selectCard(id) {
   $('grid').querySelector(`[data-id="${id}"]`)?.classList.toggle('selected', id === state.openId);
 }
 
-function openEntry(species, named) {
+function openEntry(species) {
   const run = ++entryRun;
   const dialog = $('entry');
   const { region } = state;
-  const posted = state.finds.has(species.id);
-  let revealed = named, info = null, sightings = null, months = null, problem = '';
+  const posted = isPosted(species.id);
+  let revealed = statusOf(species.id) !== 'missing', info = null, sightings = null, months = null, problem = '';
 
   const button = (text, iconName, onclick, className = '') =>
     el('button', { type: 'button', onclick, className: 'btn ' + className }, icon(iconName), text);
@@ -434,11 +530,11 @@ function openEntry(species, named) {
 
   const draw = () => {
     const status = statusOf(species.id);
-    const onSite = state.finds.get(species.id);
+    const onSite = isPosted(species.id);
     const marked = state.marks[species.id];
-    const cheated = status === 'confirmed' && !onSite?.confirmed;
+    const cheated = status === 'confirmed' && !onSite;
     const mine = sightings?.results[0];
-    const own = mine?.photos[0];
+    const own = mine?.photos?.[0];
     const photo = own ? { url: own.url.replace('square', 'medium'), credit: own.attribution }
       : species.photo || openPhoto(info?.taxon_photos?.map(p => p.photo).find(p => p.license_code));
 
@@ -449,19 +545,18 @@ function openEntry(species, named) {
       fact('Times posted', sightings.total_results.toLocaleString());
       if (mine.place_guess) fact('Where', mine.place_guess, true);
     }
-    if (marked && !onSite?.confirmed) fact('Marked', formatDate(marked.date));
+    if (marked && !onSite) fact('Marked', formatDate(marked.date));
     fact('Sightings worldwide', species.seen ? species.seen.toLocaleString() : 'None yet');
     if (months) fact('Best months here', months);
 
     const actions = [];
-    if (!revealed) actions.push(button('Reveal what this is', 'visibility', () => { revealed = true; draw(); }));
+    if (!revealed) actions.push(button('Reveal photo', 'visibility', () => { revealed = true; draw(); }));
     if (status === 'missing') actions.push(button('Mark as found (not confirmed)', 'add_a_photo', mark('found'), 'yellow'));
-    if (state.cheat && status !== 'confirmed') actions.push(button('Cheat: mark as confirmed', 'terminal', mark('cheat'), 'cheat'));
-    if (marked && !onSite?.confirmed) actions.push(button('Remove my mark', 'undo', mark(null)));
+    if (marked && !onSite) actions.push(button('Remove my mark', 'undo', mark(null)));
 
     const statusChip = status === 'missing' ? ['help', 'Not found yet']
       : cheated ? ['terminal', 'Confirmed by cheat'] : status === 'confirmed' ? ['check_circle', 'Confirmed']
-      : ['help', onSite ? 'Posted, not confirmed yet' : 'Found, not confirmed'];
+      : ['help', 'Found, not confirmed'];
     const summary = plainText(info?.wikipedia_summary);
     const hadFocus = $('entry-screen').contains(document.activeElement);
 
@@ -470,12 +565,12 @@ function openEntry(species, named) {
     $('entry-screen').replaceChildren(
       el('div', { className: 'top' },
         el('div', { className: 'finder' },
-          el('div', { className: 'split' }, el('span', { className: 'tag', textContent: revealed ? 'Target locked' : 'Signal unknown' })),
-          el('div', { className: 'frame' }, picture(species, photo))),
+          el('div', { className: 'split' }, el('span', { className: 'tag', textContent: revealed ? 'Target locked' : 'Not found yet' })),
+          el('div', { className: 'frame' }, picture(species, photo, revealed ? 'medium' : 'small', $('entry-screen').querySelector('.pic')))),
         el('div', { className: 'identity' },
           el('span', { className: 'num', textContent: number(species) }),
-          el('h2', { id: 'entry-name', textContent: revealed ? species.name : '???' }),
-          el('p', { className: 'sci', textContent: revealed ? species.sci : 'Unidentified species' }),
+          el('h2', { id: 'entry-name', textContent: species.name }),
+          el('p', { className: 'sci', textContent: species.sci }),
           el('div', { className: 'chips' },
             el('span', { className: 'chip', textContent: `${typeOf(species)[1]} ${typeOf(species)[0]}` }),
             el('span', { className: 'chip' }, icon('stars'), rarity(species)),
@@ -485,11 +580,11 @@ function openEntry(species, named) {
         problem ? el('p', { className: 'hint error', textContent: problem }) : null,
         actions.length ? el('div', { className: 'actions' }, ...actions) : null,
         el('div', { className: 'panel' }, el('div', { className: 'panel-title' }, 'Field telemetry', icon('analytics')), facts),
-        revealed ? el('div', { className: 'notes' }, el('h3', { className: 'tag', textContent: 'Field notes' }),
-          el('p', { textContent: summary || (info ? 'No entry text for this species yet.' : problem ? '' : 'Loading entry…') })) : null,
-        revealed ? el('a', { className: 'btn blue', href: `https://www.inaturalist.org/taxa/${species.id}`, target: '_blank', rel: 'noopener' }, 'View on iNaturalist', icon('open_in_new')) : null,
+        el('div', { className: 'notes' }, el('h3', { className: 'tag', textContent: 'Field notes' }),
+          el('p', { textContent: summary || (info ? 'No entry text for this species yet.' : problem ? '' : 'Loading entry…') })),
+        el('a', { className: 'btn blue', href: `https://www.inaturalist.org/taxa/${species.id}`, target: '_blank', rel: 'noopener' }, 'View on iNaturalist', icon('open_in_new')),
         revealed && photo?.credit ? el('p', { className: 'credit', textContent: 'Photo: ' + photo.credit }) : null,
-        revealed && summary ? el('p', { className: 'credit', textContent: 'Entry text: Wikipedia, CC BY-SA' }) : null,
+        summary ? el('p', { className: 'credit', textContent: 'Entry text: Wikipedia, CC BY-SA' }) : null,
       ].filter(Boolean));
     if (hadFocus) $('entry-close').focus({ preventScroll: true }); // the pressed button was just replaced
   };
@@ -545,6 +640,7 @@ function show(screen) {
   $('choices').hidden = screen !== 'welcome';
   $('auth-form').hidden = $('auth-back').hidden = screen !== 'signin';
   $('setup').hidden = screen !== 'setup';
+  $('cheat-form').hidden = !playing;
   $('close-setup').hidden = screen !== 'setup' || !playing;
   $('dex').hidden = $('open-setup').hidden = $('refresh').hidden = screen !== 'dex';
   $('title').textContent = { signin: 'Dex link', setup: playing ? 'Settings' : 'Setup' }[screen] || 'IRL Dex';
@@ -557,6 +653,7 @@ async function start() {
   drawAccount();
   offerImport();
   drawRegion();
+  clearCheat();
   dexScroll = 0;
   show(state.user ? 'dex' : 'setup');
   if (!state.user) { $('username').value = store.get('user')?.login || ''; return; }
@@ -630,11 +727,71 @@ $('near-me').onclick = () => {
 };
 $('anywhere').onclick = () => setRegion(null);
 
+// ---------- cheat mode ----------
+let cheatRows = [], cheatRun = 0;
+const beforeCheat = new Map(); // so undoing a cheat brings back a plain "found" mark
+
+function clearCheat() {
+  cheatRun++;
+  cheatRows = [];
+  beforeCheat.clear();
+  $('cheat-search').value = '';
+  say('cheat-status', '');
+  drawCheat();
+}
+
+function cheatRow(species) {
+  const status = statusOf(species.id);
+  const cheated = status === 'confirmed' && !state.finds.has(species.id);
+  const set = kind => () => {
+    const kindBefore = state.marks[species.id]?.kind;
+    if (kind === 'cheat' && kindBefore) beforeCheat.set(species.id, kindBefore);
+    try { setMark(species, kind); say('cheat-status', ''); }
+    catch (e) { return say('cheat-status', e.message, true); }
+    state.stale = true;
+    drawScore();
+    redrawCard(species);
+    state.redrawEntry?.();
+    drawCheat();
+    $('cheat-results').querySelector(`[data-id="${species.id}"] button`)?.focus();
+  };
+  const row = el('div', { className: 'result' }, picture(species, species.photo, 'square'),
+    el('span', {}, el('strong', { textContent: species.name }), el('small', { className: 'sci', textContent: species.sci })),
+    status === 'confirmed' && !cheated ? el('span', { className: 'chip confirmed', textContent: 'Confirmed' })
+      : cheated ? el('button', { type: 'button', className: 'btn', textContent: 'Undo', ariaLabel: 'Undo ' + species.name, onclick: set(beforeCheat.get(species.id) || null) })
+      : el('button', { type: 'button', className: 'btn cheat', textContent: 'Confirm', ariaLabel: 'Confirm ' + species.name, onclick: set('cheat') }));
+  row.dataset.id = species.id;
+  return row;
+}
+
+function drawCheat() { $('cheat-results').replaceChildren(...cheatRows.map(cheatRow)); }
+
+$('cheat-form').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('cheat-search').value.trim();
+  if (!q) return;
+  const run = ++cheatRun;
+  cheatRows = [];
+  drawCheat();
+  say('cheat-status', 'Searching…');
+  try {
+    await state.findsReady; // so the buttons match what's already confirmed
+    const { results, total_results } = await api('/taxa', { q, rank: 'species', is_active: true, per_page: 20 });
+    if (run !== cheatRun) return;
+    cheatRows = results.map(slim);
+    say('cheat-status', !results.length ? `No species match “${q}”.`
+      : total_results > results.length ? `Showing the first ${results.length} of ${total_results.toLocaleString()}. Type more of the name to narrow it down.` : '');
+    drawCheat();
+    await fillPhotos(cheatRows).catch(() => { /* type icons stand in */ });
+    if (run === cheatRun) drawCheat();
+  } catch (err) { if (run === cheatRun) say('cheat-status', err.message, true); }
+};
+
 // ---------- guest or account ----------
 function showWelcome(signingIn = false) {
   session++; userRun++; listRun++;
   cloud.close();
-  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
+  Object.assign(state, { mode: null, uid: '', email: '', user: null, finds: new Map(), known: new Set(), marks: {}, fresh: new Set(), findsLoaded: false, list: null });
   store.set('mode', null);
   $('grid').replaceChildren();
   $('lens').classList.remove('busy');
@@ -759,7 +916,11 @@ $('open-setup').onclick = () => {
   drawRegion();
   show('setup');
 };
-$('close-setup').onclick = () => show('dex');
+$('close-setup').onclick = () => {
+  if (state.stale) dexScroll = 0;
+  show('dex');
+  if (state.stale) newList();
+};
 $('refresh').onclick = start;
 $('more').onclick = loadMore;
 $('tabs').onclick = e => {
@@ -773,8 +934,6 @@ $('type').onchange = e => { state.type = e.target.value; newList(); };
 $('sort').onchange = e => { state.sort = e.target.value; newList(); };
 $('search-form').onsubmit = e => { e.preventDefault(); state.q = $('search').value.trim(); newList(); };
 $('search').oninput = e => { if (!e.target.value && state.q) { state.q = ''; newList(); } };
-$('cheat').checked = state.cheat;
-$('cheat').onchange = e => { state.cheat = e.target.checked; store.set('cheat', state.cheat); };
 
 // People who used the app before accounts existed were guests.
 const lastMode = store.get('mode') || (store.get('user') ? 'guest' : null);

@@ -8,16 +8,17 @@ A field guide to every species on iNaturalist. Seek is the scanner; this app sho
 
 ## Statuses
 
-- **Confirmed:** posted, and iNaturalist rates it Research Grade. Species you cheat-confirm also count here.
-- **Not confirmed:** posted but not Research Grade, or marked as found by hand in this app.
-- **Missing:** everything else. Search for a species by name to mark it.
+- **Confirmed:** posted to iNaturalist by the linked username, or confirmed with cheat mode.
+- **Not confirmed:** marked as found in this app but not posted to iNaturalist.
+- **Missing:** everything else.
 
-**Cheat mode** adds a button to each entry that confirms it without iNaturalist. Turning the mode off hides the button but keeps the marks. A real confirmation always replaces a mark.
+**Cheat mode** is in Settings. Look up a creature there to mark it as found and confirmed without posting it.
 
 ## Good to know
 
 - Species numbers are iNaturalist's own ID numbers, so they have gaps.
-- "Most seen" stops at 10,000 species because of an iNaturalist limit. "Number" goes through all of them.
+- "Most seen" stops at 10,000 species because of an iNaturalist limit. "A to Z" and "Number" go through all of them.
+- iNaturalist can't sort by name, so "A to Z" uses the index in `az/`. It is a snapshot; `tools/build-az.js` explains how to refresh it.
 - With a region set, All and Missing list species with a confirmed sighting there.
 - Guest marks are saved only in the browser you made them in. Clearing its site data deletes them.
 - Account marks are saved in Firestore and sync between devices.

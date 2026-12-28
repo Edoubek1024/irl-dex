@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#d62828">
   <title>IRL Dex</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23d62828'/><circle cx='16' cy='16' r='9' fill='%2334b5fa' stroke='white' stroke-width='3'/></svg>">
+  <link rel="preconnect" href="https://api.inaturalist.org" crossorigin>
+  <link rel="preconnect" href="https://inaturalist-open-data.s3.amazonaws.com">
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="solo">
@@ -66,6 +68,13 @@
               <button type="button" id="anywhere" class="btn"><span class="icon" aria-hidden="true">public</span>Whole world</button>
             </div>
           </form>
+          <form id="cheat-form" class="panel">
+            <h2 class="panel-title"><label for="cheat-search">Cheat mode</label><span class="icon" aria-hidden="true">terminal</span></h2>
+            <p class="hint">Look up any creature and mark it as found and confirmed. No iNaturalist post needed.</p>
+            <div class="searchbar"><span class="icon" aria-hidden="true">search</span><input id="cheat-search" type="search" autocomplete="off" placeholder="Creature name" required><button type="submit" aria-label="Look up creature"><span class="icon" aria-hidden="true">arrow_forward</span></button></div>
+            <p id="cheat-status" class="hint" role="status"></p>
+            <div id="cheat-results" class="results"></div>
+          </form>
           <div id="account-box" class="panel">
             <h2 class="panel-title">Account<span class="icon" aria-hidden="true">manage_accounts</span></h2>
             <p id="account-status" class="hint" role="status"></p>
@@ -111,9 +120,9 @@
             <select id="type" aria-label="Type"></select>
             <select id="sort" aria-label="Sort">
               <option value="seen">Sort: Most seen</option>
+              <option value="name">Sort: A to Z</option>
               <option value="number">Sort: Number</option>
             </select>
-            <label class="switch">Cheat mode <input type="checkbox" id="cheat" role="switch"></label>
           </div>
           <p id="status" class="hint" role="status"></p>
           <div id="grid" class="grid"></div>
